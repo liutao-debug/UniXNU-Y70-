@@ -56,9 +56,11 @@ pub const ADRENO829_TILE_MAX_H: u32 = 16384;
 pub const ADRENO829_GMEM_ALIGN_W: u32 = 16;
 pub const ADRENO829_GMEM_ALIGN_H: u32 = 4;
 pub const ADRENO829_GMEM_MAX_TILES: u32 = 256;
-/* (derived) Mesa fd6_gmem_cache.h `fd6_calc_gmem_cache_offsets()` chip==8 path:
- * 0x260000 - 4*(24K bv_pos + 48K attr + 24K pos + 16K color CCU + 256K depth CCU) = 0xF0000. */
-pub const ADRENO829_GMEM_USABLE_BYTES: u32 = 0x000F_0000;
+/* (derived) Mesa fd6_gmem_cache.h `fd6_calc_gmem_cache_offsets()` chip==8 path using the
+ * pinned Mesa 85fda3b36405 a8xx_gen2 props (vpc_bv_pos 32K, vpc_attr 48K, vpc_pos 24K,
+ * color CCU 16K, depth CCU 256K per CCU, num_ccu=4):
+ * 0x260000 - 4*(0x8000 + 0xC000 + 0x6000 + 0x4000 + 0x40000) = 0x100000 (1 MiB). */
+pub const ADRENO829_GMEM_USABLE_BYTES: u32 = 0x0010_0000;
 
 pub const GOP_SCANOUT_WIDTH: u32 = 3048;
 pub const GOP_SCANOUT_HEIGHT: u32 = 2032;

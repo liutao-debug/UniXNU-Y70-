@@ -14,9 +14,10 @@ use native_metal_schema::{
 pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x002F_4000; // 3 MiB - 48 KiB color CCU @ 0x2F4000
 pub const ADRENO750_GMEM_USABLE_BYTES: u32 = 0x002A_C000; // 3 MiB - 6*48 KiB VPC attr buf - 48 KiB color CCU
 /// Adreno 829 (`0x44030a20`, Gen8.9, 2 slices / 4 CCU / 2432 KiB GMEM): (derived) Mesa
-/// `fd6_gmem_cache.h` chip==8 path:
-/// 0x260000 - 4*(24K vpc_bv_pos + 48K vpc_attr + 24K vpc_pos + 16K color CCU + 256K depth CCU) = 0xF0000.
-pub const ADRENO829_GMEM_USABLE_BYTES: u32 = 0x000F_0000;
+/// `fd6_gmem_cache.h` chip==8 path with the pinned Mesa 85fda3b36405 a8xx_gen2 props
+/// (vpc_bv_pos 32K, vpc_attr 48K, vpc_pos 24K, color CCU 16K, depth CCU 256K per CCU):
+/// 0x260000 - 4*(0x8000 + 0xC000 + 0x6000 + 0x4000 + 0x40000) = 0x100000 (1 MiB).
+pub const ADRENO829_GMEM_USABLE_BYTES: u32 = 0x0010_0000;
 
 #[inline]
 pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {
@@ -1923,7 +1924,7 @@ mod a829_tests {
 
     #[test]
     fn a829_chip_constants_match_mesa_and_ace6t_device_info() {
-        assert_eq!(gmem_usable_bytes_for_chip(ADRENO829_CHIP_ID), 0x000F_0000);
+        assert_eq!(gmem_usable_bytes_for_chip(ADRENO829_CHIP_ID), 0x0010_0000);
         assert_eq!(gmem_usable_bytes_for_chip(ADRENO740_CHIP_ID), ADRENO740_GMEM_USABLE_BYTES);
         assert_eq!(gmem_usable_bytes_for_chip(ADRENO750_CHIP_ID), ADRENO750_GMEM_USABLE_BYTES);
         assert_eq!(ubwc_version_for_chip(ADRENO829_CHIP_ID), 6);
@@ -1939,7 +1940,7 @@ mod a829_tests {
 
     #[test]
     fn a829_gmem_decision_uses_a829_geometry_and_budget() {
-        // 1024x512 BGRA8: with A829's 0xF0000 usable GMEM and 64x32 tile grid a GMEM bin exists.
+        // 1024x512 BGRA8: with A829's 1 MiB usable GMEM and 64x32 tile grid a GMEM bin exists.
         let small = color_desc(1024, 512, 4096);
         match decide(ADRENO829_CHIP_ID, &small) {
             RenderModeDecision::Gmem {
@@ -1961,7 +1962,7 @@ mod a829_tests {
             }
             other => panic!("expected binned Gmem for A829 4096x4096 BGRA8, got {other:?}"),
         }
-        // 16384x16384 BGRA8 needs >256 bins at 960 KiB usable GMEM -> SYSMEM on A829.
+        // 16384x16384 BGRA8 needs >256 bins at 1 MiB usable GMEM -> SYSMEM on A829.
         let huge = color_desc(16384, 16384, 65536);
         assert!(matches!(
             decide(ADRENO829_CHIP_ID, &huge),
