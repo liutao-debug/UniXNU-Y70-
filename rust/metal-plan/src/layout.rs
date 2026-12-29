@@ -5,18 +5,25 @@
 use native_metal_schema::{
     is_supported_adreno_chip, visibility_flags, ImageLayout, NmResourceDescriptor, PixelFormat,
     ADRENO740_CHIP_ID, ADRENO740_LINEAR_ALIGN_BGRA8, ADRENO740_LINEAR_ALIGN_RGBA16F,
-    ADRENO750_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_WIDTH,
+    ADRENO750_CHIP_ID, ADRENO829_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES,
+    GOP_SCANOUT_WIDTH,
 };
 
 /// Adreno 740 (`0x43050a01`, FD740) / Adreno 750 (`0x43051401`, FD750) GMEM hardware constants
 /// locked to Mesa `85fda3b36405` (`freedreno_devices.py`, `tu_pass.cc:748-835`, `fd6_gmem_cache.h`).
 pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x002F_4000; // 3 MiB - 48 KiB color CCU @ 0x2F4000
 pub const ADRENO750_GMEM_USABLE_BYTES: u32 = 0x002A_C000; // 3 MiB - 6*48 KiB VPC attr buf - 48 KiB color CCU
+/// Adreno 829 (`0x44030a20`, Gen8.9, 2 slices / 4 CCU / 2432 KiB GMEM): (derived) Mesa
+/// `fd6_gmem_cache.h` chip==8 path:
+/// 0x260000 - 4*(24K vpc_bv_pos + 48K vpc_attr + 24K vpc_pos + 16K color CCU + 256K depth CCU) = 0xF0000.
+pub const ADRENO829_GMEM_USABLE_BYTES: u32 = 0x000F_0000;
 
 #[inline]
 pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {
     if chip_id == ADRENO750_CHIP_ID {
         ADRENO750_GMEM_USABLE_BYTES
+    } else if chip_id == ADRENO829_CHIP_ID {
+        ADRENO829_GMEM_USABLE_BYTES
     } else {
         ADRENO740_GMEM_USABLE_BYTES
     }
@@ -28,6 +35,31 @@ pub const ADRENO740_TILE_MAX_H: u32 = 2032;
 pub const ADRENO740_GMEM_ALIGN_W: u32 = 16;
 pub const ADRENO740_GMEM_ALIGN_H: u32 = 4;
 pub const ADRENO740_GMEM_MAX_TILES: u32 = 256;
+
+/* Adreno 829 (Gen8.9) tile geometry, from Mesa `freedreno_devices.py` A829 entry
+ * (num_slices = 2, num_ccu = 4, tile_align 64x32, tile_max 16384x16384). */
+#[inline]
+pub const fn tile_align_w_for_chip(chip_id: u32) -> u32 {
+    if chip_id == ADRENO829_CHIP_ID { 64 } else { ADRENO740_TILE_ALIGN_W }
+}
+#[inline]
+pub const fn tile_align_h_for_chip(chip_id: u32) -> u32 {
+    if chip_id == ADRENO829_CHIP_ID { 32 } else { ADRENO740_TILE_ALIGN_H }
+}
+#[inline]
+pub const fn tile_max_w_for_chip(chip_id: u32) -> u32 {
+    if chip_id == ADRENO829_CHIP_ID { 16384 } else { ADRENO740_TILE_MAX_W }
+}
+#[inline]
+pub const fn tile_max_h_for_chip(chip_id: u32) -> u32 {
+    if chip_id == ADRENO829_CHIP_ID { 16384 } else { ADRENO740_TILE_MAX_H }
+}
+/// UBWC encoder/decoder version reported through `NativeAdrenoAbiDeviceInfo::ubwc_version`:
+/// 4 for A740/A750 (UBWC 4.0), 6 for A829 (UBWC 6.0, 8-channel macrotile transform).
+#[inline]
+pub const fn ubwc_version_for_chip(chip_id: u32) -> u32 {
+    if chip_id == ADRENO829_CHIP_ID { 6 } else { 4 }
+}
 
 /// Adreno 740 (`0x43050a01`) UBWC 4.0 hardware layout constants locked to Mesa `85fda3b36405`
 /// (`fd6_layout.c`, `fd6_view.cc`) and `cpp/pm4-a740/include/pm4_a740/ubwc_a740.h`.
@@ -1295,13 +1327,17 @@ pub fn decide_render_mode_for_pass_mrt_checked_for_chip(
     }
 
     // Exact Mesa 85fda3b36405 tu_pass.cc:748-835 A740 GMEM block layout math.
-    let mut tile_align_w = ADRENO740_TILE_ALIGN_W;
+    // Chip geometry (tile align/max, usable GMEM) follows the target chip; A740/A750 keep
+    // their existing 96x32 / 2016x2032 numbers, A829 uses Mesa's 64x32 / 16384x16384.
+    let mut tile_align_w = tile_align_w_for_chip(chip_id);
     let mut block_align_shift = 3u32;
     if min_cpp == 1 && (tile_align_w % 64) != 0 {
         tile_align_w *= 2;
         block_align_shift -= 1;
     }
-    let tile_align_h = ADRENO740_TILE_ALIGN_H;
+    let tile_align_h = tile_align_h_for_chip(chip_id);
+    let tile_max_w = tile_max_w_for_chip(chip_id);
+    let tile_max_h = tile_max_h_for_chip(chip_id);
     let gmem_align = (1u32 << block_align_shift) * tile_align_w * tile_align_h;
     let mut gmem_blocks = gmem_usable_bytes_for_chip(chip_id) / gmem_align;
     let mut rem_cpp = cpp_total;
@@ -1321,9 +1357,9 @@ pub fn decide_render_mode_for_pass_mrt_checked_for_chip(
         max_pixels = max_pixels.min((nblocks * gmem_align) / cpp);
     }
 
-    let max_w = (ADRENO740_TILE_MAX_W.min(align_up_u32(render_w, tile_align_w)) / tile_align_w)
+    let max_w = (tile_max_w.min(align_up_u32(render_w, tile_align_w)) / tile_align_w)
         * tile_align_w;
-    let max_h = (ADRENO740_TILE_MAX_H.min(align_up_u32(render_h, tile_align_h)) / tile_align_h)
+    let max_h = (tile_max_h.min(align_up_u32(render_h, tile_align_h)) / tile_align_h)
         * tile_align_h;
     let mut best_w = 0u32;
     let mut best_h = 0u32;
@@ -1825,5 +1861,116 @@ impl PipelineCacheKeyInput {
         out[0..8].copy_from_slice(&h0.to_le_bytes());
         out[8..16].copy_from_slice(&h1.to_le_bytes());
         Ok(PipelineCacheDigest(out))
+    }
+}
+
+#[cfg(test)]
+mod a829_tests {
+    use super::*;
+    use native_metal_schema::{
+        CoherencyMode, NmGpuAddress, NmResourceToken, NmVisibilityContract, ResourceKind,
+    };
+
+    fn color_desc(w: u32, h: u32, stride: u32) -> NmResourceDescriptor {
+        NmResourceDescriptor {
+            token: NmResourceToken {
+                id: 1,
+                generation: 1,
+                kind: ResourceKind::Texture2D as u16,
+                flags: 0,
+            },
+            gpu_addr: NmGpuAddress {
+                va: native_metal_schema::ADRENO829_VA_START + 0x1000_0000,
+                address_space_generation: 1,
+                size_bytes: u64::from(stride) * u64::from(h),
+                align_bytes: 4096,
+                flags: 0,
+            },
+            visibility: NmVisibilityContract {
+                coherency_mode: CoherencyMode::OwnedCoherent as u32,
+                cpu_access_mask: 3,
+                gpu_access_mask: 3,
+                capability_flags: visibility_flags::GMEM_APPROVED_BY_BACKEND,
+            },
+            layout: ImageLayout::Linear as u16,
+            pixel_format: PixelFormat::Bgra8Unorm as u16,
+            width: w,
+            height: h,
+            stride_bytes: stride,
+        }
+    }
+
+    fn decide(chip_id: u32, desc: &NmResourceDescriptor) -> RenderModeDecision {
+        decide_render_mode_for_pass_mrt_checked_for_chip(
+            chip_id,
+            &[GmemAttachmentCheck {
+                desc,
+                needs_load: false,
+                needs_store: true,
+                is_color: true,
+                skip_stencil_plane: false,
+                stencil_plane_only: false,
+                explicit_ubwc: None,
+            }],
+            &[],
+            desc.width,
+            desc.height,
+            1,
+            true,
+            false,
+        )
+    }
+
+    #[test]
+    fn a829_chip_constants_match_mesa_and_ace6t_device_info() {
+        assert_eq!(gmem_usable_bytes_for_chip(ADRENO829_CHIP_ID), 0x000F_0000);
+        assert_eq!(gmem_usable_bytes_for_chip(ADRENO740_CHIP_ID), ADRENO740_GMEM_USABLE_BYTES);
+        assert_eq!(gmem_usable_bytes_for_chip(ADRENO750_CHIP_ID), ADRENO750_GMEM_USABLE_BYTES);
+        assert_eq!(ubwc_version_for_chip(ADRENO829_CHIP_ID), 6);
+        assert_eq!(ubwc_version_for_chip(ADRENO740_CHIP_ID), 4);
+        assert_eq!(tile_align_w_for_chip(ADRENO829_CHIP_ID), 64);
+        assert_eq!(tile_align_h_for_chip(ADRENO829_CHIP_ID), 32);
+        assert_eq!(tile_max_w_for_chip(ADRENO829_CHIP_ID), 16384);
+        assert_eq!(tile_max_h_for_chip(ADRENO829_CHIP_ID), 16384);
+        // A740/A750 geometry is untouched.
+        assert_eq!(tile_align_w_for_chip(ADRENO740_CHIP_ID), ADRENO740_TILE_ALIGN_W);
+        assert_eq!(tile_max_w_for_chip(ADRENO750_CHIP_ID), ADRENO740_TILE_MAX_W);
+    }
+
+    #[test]
+    fn a829_gmem_decision_uses_a829_geometry_and_budget() {
+        // 1024x512 BGRA8: with A829's 0xF0000 usable GMEM and 64x32 tile grid a GMEM bin exists.
+        let small = color_desc(1024, 512, 4096);
+        match decide(ADRENO829_CHIP_ID, &small) {
+            RenderModeDecision::Gmem {
+                bin_width,
+                bin_height,
+                gmem_bytes_per_bin,
+            } => {
+                assert_eq!(bin_width % 64, 0);
+                assert_eq!(bin_height % 32, 0);
+                assert!(gmem_bytes_per_bin <= ADRENO829_GMEM_USABLE_BYTES);
+            }
+            other => panic!("expected Gmem for A829 1024x512 BGRA8, got {other:?}"),
+        }
+        // 4096x4096 BGRA8 is binned into multiple GMEM bins, each within the 960 KiB budget.
+        let large = color_desc(4096, 4096, 16384);
+        match decide(ADRENO829_CHIP_ID, &large) {
+            RenderModeDecision::Gmem { gmem_bytes_per_bin, .. } => {
+                assert!(gmem_bytes_per_bin <= ADRENO829_GMEM_USABLE_BYTES);
+            }
+            other => panic!("expected binned Gmem for A829 4096x4096 BGRA8, got {other:?}"),
+        }
+        // 16384x16384 BGRA8 needs >256 bins at 960 KiB usable GMEM -> SYSMEM on A829.
+        let huge = color_desc(16384, 16384, 65536);
+        assert!(matches!(
+            decide(ADRENO829_CHIP_ID, &huge),
+            RenderModeDecision::Sysmem { .. }
+        ));
+        // The same small target still fits A740/A750 (unchanged paths).
+        assert!(matches!(
+            decide(ADRENO740_CHIP_ID, &small),
+            RenderModeDecision::Gmem { .. }
+        ));
     }
 }
