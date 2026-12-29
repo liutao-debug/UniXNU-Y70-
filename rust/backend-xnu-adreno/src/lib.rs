@@ -8732,3 +8732,67 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod a829_tests {
+    use super::*;
+    use crate::transport::{device_info_for_chip, va_input_bits_for_chip, MockXnuTransport};
+    use native_metal_schema::{
+        ImageLayout, PixelFormat, ResourceKind, ADRENO740_CHIP_ID, ADRENO829_CHIP_ID,
+    };
+
+    #[test]
+    fn a829_device_info_matches_ace6t_kernel_contract() {
+        let info = device_info_for_chip(ADRENO829_CHIP_ID);
+        assert_eq!(info.chip_id, 0x4403_0A20);
+        assert_eq!(info.gmem_bytes, 2432 * 1024);
+        assert_eq!(info.gmem_base, 0x10_0000);
+        assert_eq!(info.uche_trap_base, 0x0001_FFFF_FFFF_F000);
+        assert_eq!(info.va_start, 0x8000_0000);
+        assert_eq!(info.va_size, (1u64 << 39) - 0x8000_0000);
+        assert_eq!(info.highest_bank_bit, 16);
+        assert_eq!(info.ubwc_swizzle, 6);
+        assert_eq!(info.macrotile_mode, 1);
+        assert_eq!(info.ubwc_version, 6);
+        assert_eq!(va_input_bits_for_chip(ADRENO829_CHIP_ID), 39);
+        assert_eq!(va_input_bits_for_chip(ADRENO740_CHIP_ID), 48);
+        // A740 defaults are untouched.
+        let a740 = device_info_for_chip(ADRENO740_CHIP_ID);
+        assert_eq!(a740.chip_id, ADRENO740_CHIP_ID);
+        assert_eq!(a740.ubwc_version, 4);
+        assert_eq!(a740.va_start, native_metal_schema::ADRENO740_VA_START);
+    }
+
+    #[test]
+    fn xnu_backend_accepts_a829_transport_and_allocates_inside_a829_va_window() {
+        let mut transport = MockXnuTransport::default();
+        transport.chip_id = ADRENO829_CHIP_ID;
+        let mut backend = XnuAdrenoBackend::new(transport, 1).unwrap();
+        assert_eq!(backend.device_info().chip_id, ADRENO829_CHIP_ID);
+        assert_eq!(backend.device_info().ubwc_version, 6);
+        assert_eq!(backend.device_info().gmem_bytes, 2432 * 1024);
+        // A fresh BO gets an IOVA inside the A829 39-bit client window.
+        let req = ResourceAllocRequest {
+            kind: ResourceKind::Buffer as u16,
+            size_bytes: 4096,
+            align_bytes: 4096,
+            layout: ImageLayout::Linear as u16,
+            pixel_format: PixelFormat::None as u16,
+            width: 4096,
+            height: 1,
+            stride_bytes: 4096,
+            visibility: NmVisibilityContract {
+                coherency_mode: CoherencyMode::OwnedCoherent as u32,
+                cpu_access_mask: 3,
+                gpu_access_mask: 3,
+                capability_flags: 0,
+            },
+            external_handle: None,
+        };
+        let bo = backend.allocate_or_import(&req).unwrap();
+        let va = bo.gpu_addr.va;
+        assert!(va >= native_metal_schema::ADRENO829_VA_START);
+        assert!(va < native_metal_schema::ADRENO829_VA_START + native_metal_schema::ADRENO829_VA_SIZE);
+        assert!(va < (1u64 << 39));
+    }
+}

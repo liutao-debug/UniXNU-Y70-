@@ -7,8 +7,11 @@ use std::mem::size_of;
 use native_metal_schema::{
     ADRENO740_CHIP_ID, ADRENO740_GMEM_BASE, ADRENO740_GMEM_BYTES, ADRENO740_HIGHEST_BANK_BIT,
     ADRENO740_MACROTILE_MODE, ADRENO740_UBWC_SWIZZLE, ADRENO740_UBWC_VERSION,
-    ADRENO740_UCHE_TRAP_BASE, ADRENO740_VA_SIZE, ADRENO740_VA_START, GOP_SCANOUT_HEIGHT,
-    GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_TOTAL_BYTES, GOP_SCANOUT_WIDTH,
+    ADRENO740_UCHE_TRAP_BASE, ADRENO740_VA_SIZE, ADRENO740_VA_START,
+    ADRENO829_CHIP_ID, ADRENO829_GMEM_BASE, ADRENO829_GMEM_BYTES, ADRENO829_HIGHEST_BANK_BIT,
+    ADRENO829_MACROTILE_MODE, ADRENO829_UBWC_SWIZZLE, ADRENO829_UBWC_VERSION,
+    ADRENO829_UCHE_TRAP_BASE, ADRENO829_VA_INPUT_BITS, ADRENO829_VA_SIZE, ADRENO829_VA_START,
+    GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_TOTAL_BYTES, GOP_SCANOUT_WIDTH,
 };
 
 use crate::abi::{
@@ -34,6 +37,50 @@ pub const NATIVE_ADRENO_MAX_PROBE_SELECTOR: u32 = 256;
 pub const NATIVE_ADRENO_MAILBOX_MEMORY_TYPE: u32 = 0xC0DE;
 pub const NATIVE_ADRENO_MAILBOX_MAGIC: u32 = 0x4D41_494C; // "MAIL"
 pub const NATIVE_ADRENO_MAILBOX_MAX_BYTES: usize = 0x700;
+
+/// `NativeAdrenoAbiDeviceInfo` for a supported chip id, mirroring what the kernel driver
+/// returns through `GET_DEVICE_INFO` (Method 15).
+/// A740/A750 keep the original constants; A829 (SM8845 / Gen8.9) returns the values the
+/// device-verified OnePlus Ace 6T (PLR110) A829 NativeAdreno ABI v2 driver reports
+/// (`Ace6tA829UserClient.cpp`, `NativeAdrenoMethodGetDeviceInfo`).
+pub fn device_info_for_chip(chip_id: u32) -> NativeAdrenoAbiDeviceInfo {
+    if chip_id == ADRENO829_CHIP_ID {
+        NativeAdrenoAbiDeviceInfo {
+            chip_id: ADRENO829_CHIP_ID,
+            gmem_bytes: ADRENO829_GMEM_BYTES,
+            gmem_base: ADRENO829_GMEM_BASE,
+            uche_trap_base: ADRENO829_UCHE_TRAP_BASE,
+            va_start: ADRENO829_VA_START,
+            va_size: ADRENO829_VA_SIZE,
+            highest_bank_bit: ADRENO829_HIGHEST_BANK_BIT,
+            ubwc_swizzle: ADRENO829_UBWC_SWIZZLE,
+            macrotile_mode: ADRENO829_MACROTILE_MODE,
+            ubwc_version: ADRENO829_UBWC_VERSION,
+            flags: device_flags::CLIENT_IOVA | device_flags::CACHED_COHERENT,
+            reserved: 0,
+        }
+    } else {
+        NativeAdrenoAbiDeviceInfo {
+            chip_id: ADRENO740_CHIP_ID,
+            gmem_bytes: ADRENO740_GMEM_BYTES,
+            gmem_base: ADRENO740_GMEM_BASE,
+            uche_trap_base: ADRENO740_UCHE_TRAP_BASE,
+            va_start: ADRENO740_VA_START,
+            va_size: ADRENO740_VA_SIZE,
+            highest_bank_bit: ADRENO740_HIGHEST_BANK_BIT,
+            ubwc_swizzle: ADRENO740_UBWC_SWIZZLE,
+            macrotile_mode: ADRENO740_MACROTILE_MODE,
+            ubwc_version: ADRENO740_UBWC_VERSION,
+            flags: device_flags::CLIENT_IOVA | device_flags::CACHED_COHERENT,
+            reserved: 0,
+        }
+    }
+}
+
+/// GPU VA input bits for the chip (`NativeAdrenoAbiParams::input_bits`).
+pub fn va_input_bits_for_chip(chip_id: u32) -> u32 {
+    if chip_id == ADRENO829_CHIP_ID { ADRENO829_VA_INPUT_BITS } else { 48 }
+}
 
 /// Probes selectors `0..256` to find the first selector admitted by the macOS sandbox
 /// profile for `AGXAccelerator` (`NativeAdrenoPublish.cpp:1145-1159`, #179.3).
@@ -726,6 +773,9 @@ pub struct MockUbwcCompanion {
 
 pub struct MockXnuTransport {
     pub params_flags: u32,
+    /// Chip id reported by the mock kernel through `GET_DEVICE_INFO`
+    /// (`ADRENO740_CHIP_ID` by default; set `ADRENO829_CHIP_ID` to emulate an A829 device).
+    pub chip_id: u32,
     pub va_size_override: Option<u64>,
     pub fail_method: Option<u32>,
     /// Optional status returned as `IoKitError` from `SUBMIT` / `SUBMIT_MANIFEST` / `SUBMIT_MANIFEST_FLEX`.
@@ -819,6 +869,7 @@ impl Default for MockXnuTransport {
         });
         Self {
             params_flags: params_flags::HOST_IMPORT | params_flags::OWNED_COHERENT,
+            chip_id: ADRENO740_CHIP_ID,
             va_size_override: None,
             fail_method: None,
             force_submit_status: None,
@@ -1003,7 +1054,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
             method::QUERY => {
                 let p = NativeAdrenoAbiParams {
                     abi_version: NATIVE_ADRENO_ABI_VERSION,
-                    input_bits: 48,
+                    input_bits: va_input_bits_for_chip(self.chip_id),
                     output_bits: 40,
                     flags: self.params_flags,
                     max_bo_bytes: 512 * 1024 * 1024,
@@ -1013,20 +1064,8 @@ impl XnuAdrenoTransport for MockXnuTransport {
                 Ok(b.len())
             }
             method::GET_DEVICE_INFO => {
-                let info = NativeAdrenoAbiDeviceInfo {
-                    chip_id: ADRENO740_CHIP_ID,
-                    gmem_bytes: ADRENO740_GMEM_BYTES,
-                    gmem_base: ADRENO740_GMEM_BASE,
-                    uche_trap_base: ADRENO740_UCHE_TRAP_BASE,
-                    va_start: ADRENO740_VA_START,
-                    va_size: self.va_size_override.unwrap_or(ADRENO740_VA_SIZE),
-                    highest_bank_bit: ADRENO740_HIGHEST_BANK_BIT,
-                    ubwc_swizzle: ADRENO740_UBWC_SWIZZLE,
-                    macrotile_mode: ADRENO740_MACROTILE_MODE,
-                    ubwc_version: ADRENO740_UBWC_VERSION,
-                    flags: device_flags::CLIENT_IOVA | device_flags::CACHED_COHERENT,
-                    reserved: 0,
-                };
+                let mut info = device_info_for_chip(self.chip_id);
+                info.va_size = self.va_size_override.unwrap_or(info.va_size);
                 let b = as_bytes(&info);
                 output[..b.len()].copy_from_slice(b);
                 Ok(b.len())
