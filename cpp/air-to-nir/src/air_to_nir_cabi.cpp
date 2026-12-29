@@ -265,7 +265,8 @@ extern "C" {
 NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compiler) {
     if (!out_compiler) return NM_AIR_ERR_INVALID_ARGUMENT;
     *out_compiler = nullptr;
-    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750) {
+    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750 &&
+        chip_id != NM_AIR_CHIP_ADRENO_829) {
         return NM_AIR_ERR_UNSUPPORTED_CHIP;
     }
 
@@ -276,7 +277,17 @@ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compile
 #ifdef NM_AIR_HAS_MESA
     ctx->dev_id.chip_id = chip_id;
     const struct fd_dev_info *info = fd_dev_info_raw(&ctx->dev_id);
-    if (!info || fd_dev_gen(&ctx->dev_id) != 7) {
+    if (!info) {
+        std::free(ctx);
+        return NM_AIR_ERR_UNSUPPORTED_CHIP;
+    }
+    /* A740/A750 are Gen7; A829 (SM8845) is Gen8.9 (Mesa CHIP.A8XX). Mesa's pinned
+     * freedreno_devices.py already carries the 0x44030a20 entry, so the shared ir3
+     * compiler can target A829; the NIR frontend only needs the generation gate
+     * widened for it. */
+    const uint32_t dev_gen = fd_dev_gen(&ctx->dev_id);
+    const bool gen_ok = (chip_id == NM_AIR_CHIP_ADRENO_829) ? (dev_gen == 8) : (dev_gen == 7);
+    if (!gen_ok) {
         std::free(ctx);
         return NM_AIR_ERR_UNSUPPORTED_CHIP;
     }
@@ -360,7 +371,7 @@ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compile
         std::free(ctx);
         return NM_AIR_ERR_IR3_COMPILE_FAILED;
     }
-    if (ctx->ir3->gen >= 7) {
+    if (ctx->ir3->gen >= 7 && chip_id != NM_AIR_CHIP_ADRENO_829) {
         // Adreno 750 (0x43051401) selective hardware hazard workaround:
         // Mesa's native Gen7 delay_slots (non_alu=5, cat3_src2_read=1) only corrupts
         // mismatched-size full->half forwarding into mad.f16 src2 after relative GPR loads
@@ -408,6 +419,19 @@ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compile
         // promotion in large fragment shaders (e.g. QuartzCore fixed_frag_lph_cpf)
         // to consume all 512 vec4s and fail nm_air_link_vs_fs (eff_vs_cl + eff_fs_cl <= 512).
         // Partition the 512-vec4 shared graphics constant file statically (128 + 384 = 512).
+        auto apply_gfx_const_partition = [](struct ir3_compiler *c) {
+            if (!c) return;
+            c->max_const_geom = 128;
+            c->max_const_frag = 384;
+        };
+        apply_gfx_const_partition(ctx->ir3);
+        apply_gfx_const_partition(ctx->ir3_safe);
+        apply_gfx_const_partition(ctx->ir3_gfx);
+        apply_gfx_const_partition(ctx->ir3_gfx_safe);
+    }
+    if (ctx->ir3->gen >= 7 && chip_id == NM_AIR_CHIP_ADRENO_829) {
+        // The shared 512-vec4 VS+FS constant file budget is a NativeMetal linker
+        // constraint (VS and FS compile independently), independent of the GPU gen.
         auto apply_gfx_const_partition = [](struct ir3_compiler *c) {
             if (!c) return;
             c->max_const_geom = 128;

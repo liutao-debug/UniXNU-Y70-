@@ -14,6 +14,10 @@ extern "C" {
 
 #define NM_AIR_CHIP_ADRENO_740      UINT32_C(0x43050a01)
 #define NM_AIR_CHIP_ADRENO_750      UINT32_C(0x43051401)
+/* Adreno 829 (Snapdragon 8 Gen 5 / SM8845, Gen8.9). IR3 backend is Mesa's shared
+ * freedreno ir3 compiler at the pinned Mesa revision; A829-specific lowering is
+ * limited to what is verified in this file (see air_to_nir_cabi.cpp). */
+#define NM_AIR_CHIP_ADRENO_829      UINT32_C(0x44030a20)
 #define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: runtime UBO integer-divisor specialization + global_addr_buffer_mask + is_constant_buffer */
 #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
 #define NM_AIR_MAX_UBO_DIV_SPECS    UINT32_C(8)
