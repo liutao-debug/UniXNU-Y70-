@@ -61,4 +61,20 @@ mod tests {
         let part2 = crc32_update(part1, b"56789");
         assert_eq!(part2, 0xCBF4_3926);
     }
+
+    #[test]
+    fn adreno829_chip_is_supported_and_self_consistent() {
+        assert!(is_supported_adreno_chip(ADRENO829_CHIP_ID));
+        assert!(is_supported_adreno_chip(ADRENO740_CHIP_ID));
+        assert!(is_supported_adreno_chip(ADRENO750_CHIP_ID));
+        assert!(!is_supported_adreno_chip(0x4405_0A31));
+        assert_eq!(ADRENO829_CHIP_ID, 0x4403_0A20);
+        assert_eq!(ADRENO829_GMEM_BYTES, 2432 * 1024);
+        assert_eq!(ADRENO829_UBWC_VERSION, 6);
+        // VA window is [0x8000_0000, 0x80_0000_0000) i.e. 39-bit input space.
+        assert_eq!(ADRENO829_VA_START + ADRENO829_VA_SIZE, 1u64 << ADRENO829_VA_INPUT_BITS);
+        // Usable GMEM must be strictly inside the 2432 KiB GMEM window.
+        assert!(ADRENO829_GMEM_USABLE_BYTES > 0);
+        assert!(ADRENO829_GMEM_USABLE_BYTES <= ADRENO829_GMEM_BYTES);
+    }
 }

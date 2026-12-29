@@ -3,10 +3,13 @@ use core::mem::{align_of, offset_of, size_of};
 
 pub const ADRENO740_CHIP_ID: u32 = 0x4305_0A01;
 pub const ADRENO750_CHIP_ID: u32 = 0x4305_1401;
+/// Adreno 829 (Snapdragon 8 Gen 5 / SM8845, Gen8.9). KGSL chip id from Mesa
+/// `freedreno_devices.py` and the OnePlus Ace 6T (PLR110) NativeAdreno ABI v2 driver.
+pub const ADRENO829_CHIP_ID: u32 = 0x4403_0A20;
 
 #[inline]
 pub const fn is_supported_adreno_chip(chip_id: u32) -> bool {
-    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID
+    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID || chip_id == ADRENO829_CHIP_ID
 }
 pub const ADRENO740_GMEM_BASE: u64 = 0x0000_0000_0100_0000;
 pub const ADRENO740_GMEM_BYTES: u32 = 3_145_728;
@@ -22,6 +25,40 @@ pub const ADRENO740_MACROTILE_MODE: u32 = 1;
 pub const ADRENO740_LINEAR_ALIGN_BGRA8: u32 = 256;
 pub const ADRENO740_LINEAR_ALIGN_RGBA16F: u32 = 512;
 pub const ADRENO740_PAGE_BYTES: u32 = 4096;
+
+/* Adreno 829 (Gen8.9, 2 slices / 4 CCU / 2432 KiB GMEM, UBWC 6.0).
+ * Facts come from two independent sources:
+ *  - the OnePlus Ace 6T (PLR110) A829 NativeAdreno ABI v2 kernel driver
+ *    (`Ace6tA829UserClient.cpp` NativeAdrenoMethodGetDeviceInfo), which is
+ *    device-verified on SM8845; and
+ *  - Mesa `src/freedreno/common/freedreno_devices.py` (`GPUId(chip_id=0x44030a20,
+ *    name="Adreno (TM) 829")`) for tile geometry / GMEM layout inputs.
+ * Values marked (derived) are computed from the Mesa formulas, not measured. */
+pub const ADRENO829_GMEM_BASE: u64 = 0x0000_0000_0010_0000; /* 0x100000 */
+pub const ADRENO829_GMEM_BYTES: u32 = 2_490_368; /* 2432 KiB = 0x260000 */
+pub const ADRENO829_VA_START: u64 = 0x0000_0000_8000_0000;
+pub const ADRENO829_VA_SIZE: u64 = 0x0000_007F_8000_0000; /* (1 << 39) - 0x80000000 */
+pub const ADRENO829_VA_INPUT_BITS: u32 = 39;
+pub const ADRENO829_PA_OUTPUT_BITS: u32 = 40;
+pub const ADRENO829_UCHE_TRAP_BASE: u64 = 0x0001_FFFF_FFFF_F000;
+pub const ADRENO829_UBWC_VERSION: u32 = 6; /* UBWC 6.0, 8-channel macrotile transform */
+pub const ADRENO829_HIGHEST_BANK_BIT: u32 = 16;
+pub const ADRENO829_UBWC_SWIZZLE: u32 = 6;
+pub const ADRENO829_MACROTILE_MODE: u32 = 1; /* 0 = four channel, 1 = eight channel */
+pub const ADRENO829_LINEAR_ALIGN_BGRA8: u32 = 256; /* (derived) same linear pitch rule as A7XX */
+pub const ADRENO829_LINEAR_ALIGN_RGBA16F: u32 = 512; /* (derived) */
+pub const ADRENO829_PAGE_BYTES: u32 = 4096;
+/* Tile geometry from Mesa `freedreno_devices.py` A829 entry (num_slices=2, num_ccu=4). */
+pub const ADRENO829_TILE_ALIGN_W: u32 = 64;
+pub const ADRENO829_TILE_ALIGN_H: u32 = 32;
+pub const ADRENO829_TILE_MAX_W: u32 = 16384;
+pub const ADRENO829_TILE_MAX_H: u32 = 16384;
+pub const ADRENO829_GMEM_ALIGN_W: u32 = 16;
+pub const ADRENO829_GMEM_ALIGN_H: u32 = 4;
+pub const ADRENO829_GMEM_MAX_TILES: u32 = 256;
+/* (derived) Mesa fd6_gmem_cache.h `fd6_calc_gmem_cache_offsets()` chip==8 path:
+ * 0x260000 - 4*(24K bv_pos + 48K attr + 24K pos + 16K color CCU + 256K depth CCU) = 0xF0000. */
+pub const ADRENO829_GMEM_USABLE_BYTES: u32 = 0x000F_0000;
 
 pub const GOP_SCANOUT_WIDTH: u32 = 3048;
 pub const GOP_SCANOUT_HEIGHT: u32 = 2032;
