@@ -1740,86 +1740,93 @@ NmEmitStatus nm_a829_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
         return NM_EMIT_ERR_BOUNDS_OVERFLOW;
     }
 
-    NmA740Ubwc4Layout ubwc{};
+    struct {
+        uint32_t pixel_layer_size = 0;
+        uint32_t flag_layer_size = 0;
+        uint32_t flag_pitch = 0;
+        uint32_t flag_logw = 0;
+        uint32_t flag_logh = 0;
+    } ubwc;
     NmA740Tiled63Layout tiled{};
     const bool is_tiled63 = (params->layout == NM_LAYOUT_TILED_6_3);
     const bool explicit_ubwc = (is_ubwc && params->ubwc_flag_va != 0ULL);
+    const bool depth_ubwc = params->pixel_format == NM_FMT_DEPTH16_UNORM ||
+                            params->pixel_format == NM_FMT_DEPTH32_FLOAT;
     uint32_t pitchalign_rel = 0u;
     uint64_t pixel_va = params->gpu_va;
     uint64_t ubwc_flag_va = params->gpu_va;
     if (is_ubwc) {
-        // Mesa fd6_layout.c:140-144: single-mip 3D textures only for UBWC; reject 3D+mips.
-        if (params->tex_type == NM_A740_TEX_1D ||
-            (params->tex_type == NM_A740_TEX_3D && mips > 1u) ||
-            params->tex_type == NM_A740_TEX_BUFFER) {
+        if (params->tex_type == NM_A740_TEX_1D || params->tex_type == NM_A740_TEX_3D ||
+            params->pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8 ||
+            (mips > 1u && samples > 1u) || params->width < 16u) {
             return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
         }
-        if (explicit_ubwc) {
-            if ((params->gpu_va & (NM_A740_UBWC_BASE_ALIGN - 1u)) != 0ULL ||
-                (params->ubwc_flag_va & (NM_A740_UBWC_BASE_ALIGN - 1u)) != 0ULL ||
-                params->ubwc_flag_pitch == 0u ||
-                (params->ubwc_flag_pitch & (NM_A740_UBWC_FLAG_PITCH_ALIGN - 1u)) != 0u ||
-                ((params->ubwc_flag_pitch >> 6u) & 0xFFFFFF80u) != 0u ||
-                params->ubwc_flag_array_pitch == 0u ||
-                (params->ubwc_flag_array_pitch & (NM_A740_UBWC_FLAG_PLANE_ALIGN - 1u)) != 0u ||
-                (((static_cast<uint64_t>(params->ubwc_flag_array_pitch) >> 2u) >> 4u) & 0xFFFE0000ULL) != 0ULL) {
-                return NM_EMIT_ERR_INVALID_ALIGNMENT;
-            }
-            uint32_t bw = 0u, bh = 0u, cpp = 0u, pa_rel = 0u, h_align = 0u;
-            NmEmitStatus fst = nm_a740_ubwc4_format_info(
-                params->pixel_format, samples, &bw, &bh, &cpp, &pa_rel, &h_align);
-            if (fst != NM_EMIT_OK) {
-                return fst;
-            }
-            const uint32_t pa_bytes = 1u << (pa_rel + 6u);
-            const uint64_t min_pitch =
-                ((static_cast<uint64_t>(params->width) * cpp) + pa_bytes - 1ULL) / pa_bytes * pa_bytes;
-            if (params->stride_bytes < min_pitch || (params->stride_bytes % pa_bytes) != 0u) {
-                return NM_EMIT_ERR_INVALID_ALIGNMENT;
-            }
-            auto ceil_log2 = [](uint32_t v) -> uint32_t {
-                if (v <= 1u) return 0u;
-                uint32_t bits = 0u, x = v - 1u;
-                while (x > 0u) { x >>= 1u; ++bits; }
-                return bits;
-            };
-            const uint32_t h_al = ((params->height + h_align - 1u) / h_align) * h_align;
-            const uint64_t def_lay =
-                ((static_cast<uint64_t>(h_al) * params->stride_bytes) + 4095ULL) & ~4095ULL;
-            const uint32_t eff_px_lay =
-                (params->array_pitch_bytes != 0u && (params->array_pitch_bytes & 0xFFFu) == 0u)
-                    ? params->array_pitch_bytes
-                    : static_cast<uint32_t>(std::min<uint64_t>(def_lay, 0xFFFFF000ULL));
-            ubwc.block_width = bw;
-            ubwc.block_height = bh;
-            ubwc.cpp = cpp;
-            ubwc.pitchalign_rel = pa_rel;
-            ubwc.pixel_pitch = params->stride_bytes;
-            ubwc.pixel_height_aligned = h_al;
-            ubwc.pixel_layer_size = eff_px_lay;
-            ubwc.flag_pitch = params->ubwc_flag_pitch;
-            ubwc.flag_layer_size = params->ubwc_flag_array_pitch;
-            ubwc.flag_logw = ceil_log2((params->width + bw - 1u) / bw);
-            ubwc.flag_logh = ceil_log2((params->height + bh - 1u) / bh);
-            pitchalign_rel = pa_rel;
-            pixel_va = params->gpu_va;
-            ubwc_flag_va = params->ubwc_flag_va;
-        } else {
-            NmEmitStatus ust = nm_a740_validate_ubwc4_surface(
-                params->gpu_va, 0u, 0u /* check_size=0 */,
-                params->width, params->height, params->stride_bytes,
-                params->pixel_format, samples, mips, total_layers, &ubwc);
-            if (ust != NM_EMIT_OK) {
-                return ust;
-            }
-            if (params->array_pitch_bytes != 0 && total_layers > 1u &&
-                params->array_pitch_bytes != ubwc.pixel_layer_size) {
-                return NM_EMIT_ERR_INVALID_ALIGNMENT;
-            }
-            pitchalign_rel = ubwc.pitchalign_rel;
-            pixel_va = params->gpu_va + ubwc.pixel_offset;
-            ubwc_flag_va = params->gpu_va;
+        uint32_t bw, bh, cpp, h_align;
+        const NmEmitStatus status = nm_a740_ubwc4_format_info(
+            params->pixel_format, samples, &bw, &bh, &cpp, &pitchalign_rel, &h_align);
+        if (status != NM_EMIT_OK) return status;
+        const auto align = [](uint64_t value, uint64_t multiple) {
+            return (value + multiple - 1u) & ~(multiple - 1u);
+        };
+        const uint32_t pitch_alignment = 1u << (pitchalign_rel + 6u);
+        const uint64_t pitch0 = align(static_cast<uint64_t>(params->width) * cpp, pitch_alignment);
+        if ((params->gpu_va & 4095u) != 0 ||
+            (params->stride_bytes & (pitch_alignment - 1u)) != 0 ||
+            (explicit_ubwc ? params->stride_bytes < pitch0 : params->stride_bytes != pitch0)) {
+            return NM_EMIT_ERR_INVALID_ALIGNMENT;
         }
+        const uint32_t blocks_w = (params->width + bw - 1u) / bw;
+        const uint32_t blocks_h = (params->height + bh - 1u) / bh;
+        ubwc.flag_logw = std::bit_width(blocks_w - 1u);
+        ubwc.flag_logh = std::bit_width(blocks_h - 1u);
+        const uint32_t flag_align_h = mips > 1u ? 64u : 16u;
+        const uint32_t meta_w = mips > 1u ? std::bit_ceil(params->width) : params->width;
+        const uint32_t meta_h = mips > 1u ? std::bit_ceil(params->height) : params->height;
+        const uint32_t meta_pitch = static_cast<uint32_t>(align((meta_w + bw - 1u) / bw, 64u));
+        const uint32_t meta_rows = static_cast<uint32_t>(align((meta_h + bh - 1u) / bh, flag_align_h));
+        uint64_t pixels = 0;
+        uint64_t flags = 0;
+        for (uint32_t mip = 0; mip < mips; ++mip) {
+            const bool tiled_mip = depth_ubwc || (params->width >> mip) >= 16u;
+            const uint32_t row_align = tiled_mip ? h_align : (mip + 1u == mips ? 4u : 1u);
+            pixels += align(std::max(1u, params->height >> mip), row_align) *
+                      align(std::max(1u, params->stride_bytes >> mip), pitch_alignment);
+            if (tiled_mip) {
+                pixels = align(pixels, 4096u);
+                flags += align(align(std::max(1u, meta_pitch >> mip), 64u) *
+                               align(std::max(1u, meta_rows >> mip), flag_align_h), 4096u);
+            }
+        }
+        pixels = align(pixels, 4096u);
+        uint64_t flag_pitch = meta_pitch;
+        if (explicit_ubwc) {
+            ubwc_flag_va = params->ubwc_flag_va;
+            flag_pitch = params->ubwc_flag_pitch;
+            if ((ubwc_flag_va & 4095u) || (flag_pitch & 63u) || flag_pitch < meta_pitch ||
+                (params->ubwc_flag_array_pitch & 4095u) || params->ubwc_flag_array_pitch < flags ||
+                (params->array_pitch_bytes && ((params->array_pitch_bytes & 4095u) ||
+                                               params->array_pitch_bytes < pixels))) {
+                return NM_EMIT_ERR_INVALID_ALIGNMENT;
+            }
+            flags = params->ubwc_flag_array_pitch;
+            if (params->array_pitch_bytes) pixels = params->array_pitch_bytes;
+        } else {
+            if (params->array_pitch_bytes && params->array_pitch_bytes != pixels) {
+                return NM_EMIT_ERR_INVALID_ALIGNMENT;
+            }
+            if (params->gpu_va >= (1ULL << 39u) ||
+                flags * total_layers >= (1ULL << 39u) - params->gpu_va) {
+                return NM_EMIT_ERR_BOUNDS_OVERFLOW;
+            }
+            pixel_va += flags * total_layers;
+        }
+        if (pixels > UINT32_MAX || (flags >> 12u) > 0x7fffu || (flag_pitch >> 6u) > 0xffu ||
+            pixel_va >= (1ULL << 39u) || ubwc_flag_va >= (1ULL << 39u)) {
+            return NM_EMIT_ERR_BOUNDS_OVERFLOW;
+        }
+        ubwc.pixel_layer_size = static_cast<uint32_t>(pixels);
+        ubwc.flag_layer_size = static_cast<uint32_t>(flags);
+        ubwc.flag_pitch = static_cast<uint32_t>(flag_pitch);
     } else if (is_tiled63) {
         if (params->tex_type == NM_A740_TEX_1D ||
             params->tex_type == NM_A740_TEX_BUFFER) {
@@ -1893,14 +1900,7 @@ NmEmitStatus nm_a829_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
         return NM_EMIT_ERR_INVALID_ALIGNMENT;
     }
 
-    const bool is_depth_stencil_fmt =
-        (params->pixel_format == NM_FMT_DEPTH16_UNORM ||
-         params->pixel_format == NM_FMT_DEPTH32_FLOAT ||
-         params->pixel_format == NM_FMT_STENCIL8 ||
-         params->pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8);
-    const bool tile_all = is_tiled63 ||
-        (is_ubwc && (is_depth_stencil_fmt || mips > 1u || explicit_ubwc ||
-                     params->tex_type == NM_A740_TEX_3D));
+    const bool tile_all = is_tiled63 || (is_ubwc && depth_ubwc);
 
     std::memset(out_dwords, 0, NM_A740_BINDLESS_DESC_BYTES);
 

@@ -16109,6 +16109,28 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
 }
 
 void test_a829_a8xx_descriptors() {
+    // Same odd-size, two-layer fixture as the Rust A829 layout test.
+    {
+        NmA740TextureDescParams ubwc{};
+        ubwc.gpu_va = 0x100000000ULL;
+        ubwc.width = 65;
+        ubwc.height = 33;
+        ubwc.depth_or_layers = 2;
+        ubwc.stride_bytes = 512;
+        ubwc.mip_levels = 5;
+        ubwc.sample_count = 1;
+        ubwc.pixel_format = NM_FMT_RGBA8_UNORM;
+        ubwc.layout = NM_LAYOUT_UBWC_4;
+        ubwc.tex_type = NM_A740_TEX_2D_ARRAY;
+        uint32_t words[16]{};
+        assert(nm_a829_pack_texture_descriptor(&ubwc, words) == NM_EMIT_OK);
+        assert(words[0] == 24576u);
+        assert((words[4] & A8XX_TEX_MEMOBJ_4_FLAG) != 0);
+        assert((words[4] & A8XX_TEX_MEMOBJ_4_TILE_ALL) == 0);
+        assert(words[7] == A8XX_TEX_MEMOBJ_7_ARRAY_SLICE_OFFSET(36864u));
+        assert((words[8] & A8XX_TEX_MEMOBJ_8_FLAG_ARRAY_PITCH__MASK) ==
+               A8XX_TEX_MEMOBJ_8_FLAG_ARRAY_PITCH(12288u));
+    }
     {
         constexpr uint64_t va = 0x1280000034ULL;
         uint32_t words[16]{};
