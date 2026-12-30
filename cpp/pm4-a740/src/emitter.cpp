@@ -502,6 +502,7 @@ std::atomic<uint64_t> g_vsc_diag_over_budget{0};
 // or direct SYSMEM backing.
 bool pack_fb_fetch_descriptors(const NmRenderPassBeginPayload &rp,
                                const NmA740GmemTilePlan *gmem_plan,
+                               uint32_t chip_id,
                                uint32_t fb_fetch_mask,
                                std::vector<uint32_t> &out_words,
                                uint32_t &out_num_tex) {
@@ -549,7 +550,9 @@ bool pack_fb_fetch_descriptors(const NmRenderPassBeginPayload &rp,
                 g_pm4_last_tag = "fb_gmem_pitch";
                 return false;
             }
-            tp.gpu_va = NM_ADRENO740_GMEM_BASE + static_cast<uint64_t>(gmem_plan->color_gmem_offset[i]);
+            const uint64_t chip_gmem_base =
+                (chip_id == NM_ADRENO829_CHIP_ID) ? NM_ADRENO829_GMEM_BASE : NM_ADRENO740_GMEM_BASE;
+            tp.gpu_va = chip_gmem_base + static_cast<uint64_t>(gmem_plan->color_gmem_offset[i]);
             tp.width = rp.render_width;
             tp.height = rp.render_height;
             tp.depth_or_layers = 1u;
@@ -587,21 +590,33 @@ bool pack_fb_fetch_descriptors(const NmRenderPassBeginPayload &rp,
             }
         }
         uint32_t *dst = out_words.data() + i * NM_A740_BINDLESS_DESC_DWORDS;
-        const NmEmitStatus pst = nm_a740_pack_texture_descriptor(&tp, dst);
+        const NmEmitStatus pst = nm_pack_texture_descriptor_for_chip(chip_id, &tp, dst);
         if (pst != NM_EMIT_OK) {
             g_pm4_last_tag = (i == 0u) ? "fb_pack_c0" : "fb_pack_c1";
             return false;
         }
         if (gmem_plan) {
-            // Patch word 0 for GMEM (TILE6_2 + WZYX; UBWC already 0 via NM_LAYOUT_LINEAR) and
-            // clear DW3 array_pitch for 1-layer GMEM (matching Mesa tu_cmd_buffer.cc:2953).
-            dst[0] = (dst[0] & ~(A6XX_TEX_MEMOBJ_0_TILE_MODE__MASK | A6XX_TEX_MEMOBJ_0_SWAP__MASK)) |
-                     A6XX_TEX_MEMOBJ_0_TILE_MODE(TILE6_2) |
-                     A6XX_TEX_MEMOBJ_0_SWAP(WZYX);
-            if (att.pixel_format == NM_FMT_A1BGR5_UNORM) {
-                dst[0] = (dst[0] & ~A6XX_TEX_MEMOBJ_0_FMT__MASK) | A6XX_TEX_MEMOBJ_0_FMT(FMT6_5_5_5_1_UNORM);
+            if (chip_id == NM_ADRENO829_CHIP_ID) {
+                // A8XX layout: TILE_MODE lives in dw4, FMT/SWAP in dw3, ARRAY_SLICE_OFFSET in dw7.
+                dst[4] = (dst[4] & ~A8XX_TEX_MEMOBJ_4_TILE_MODE__MASK) |
+                         A8XX_TEX_MEMOBJ_4_TILE_MODE(TILE6_2);
+                dst[3] = (dst[3] & ~A8XX_TEX_MEMOBJ_3_SWAP__MASK) | A8XX_TEX_MEMOBJ_3_SWAP(WZYX);
+                if (att.pixel_format == NM_FMT_A1BGR5_UNORM) {
+                    dst[3] = (dst[3] & ~A8XX_TEX_MEMOBJ_3_FMT__MASK) |
+                             A8XX_TEX_MEMOBJ_3_FMT(FMT6_5_5_5_1_UNORM);
+                }
+                dst[7] &= ~A8XX_TEX_MEMOBJ_7_ARRAY_SLICE_OFFSET__MASK;
+            } else {
+                // Patch word 0 for GMEM (TILE6_2 + WZYX; UBWC already 0 via NM_LAYOUT_LINEAR) and
+                // clear DW3 array_pitch for 1-layer GMEM (matching Mesa tu_cmd_buffer.cc:2953).
+                dst[0] = (dst[0] & ~(A6XX_TEX_MEMOBJ_0_TILE_MODE__MASK | A6XX_TEX_MEMOBJ_0_SWAP__MASK)) |
+                         A6XX_TEX_MEMOBJ_0_TILE_MODE(TILE6_2) |
+                         A6XX_TEX_MEMOBJ_0_SWAP(WZYX);
+                if (att.pixel_format == NM_FMT_A1BGR5_UNORM) {
+                    dst[0] = (dst[0] & ~A6XX_TEX_MEMOBJ_0_FMT__MASK) | A6XX_TEX_MEMOBJ_0_FMT(FMT6_5_5_5_1_UNORM);
+                }
+                dst[3] = 0u;
             }
-            dst[3] = 0u;
         }
     }
     out_num_tex = num_tex;
@@ -6171,7 +6186,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
                         bool fb_fetch_gmem_unsupported = false;
                         if (is_fb_fetch_pass && !fb_fetch_pre_vsc_demote) {
                             const uint32_t eff_mask = gmem_fb_fetch_mask ? gmem_fb_fetch_mask : 1u;
-                            if (!pack_fb_fetch_descriptors(rp, &plan, eff_mask,
+                            if (!pack_fb_fetch_descriptors(rp, &plan, limits.chip_id, eff_mask,
                                                            gmem_fb_desc_words, gmem_fb_tex_count)) {
                                 fb_fetch_gmem_unsupported = true;
                             } else {
@@ -6754,7 +6769,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
                             // pack GMEM FB-fetch descriptors now so GMEM executes cleanly.
                             if (fb_fetch_pre_vsc_demote && gmem_fb_tex_count == 0u) {
                                 const uint32_t eff_mask = gmem_fb_fetch_mask ? gmem_fb_fetch_mask : 1u;
-                                if (!pack_fb_fetch_descriptors(rp, &plan, eff_mask,
+                                if (!pack_fb_fetch_descriptors(rp, &plan, limits.chip_id, eff_mask,
                                                                gmem_fb_desc_words, gmem_fb_tex_count)) {
                                     return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
                                 }
@@ -7681,7 +7696,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
                                 return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
                             }
                             if (sys_fb_mask != 0u) {
-                                if (!pack_fb_fetch_descriptors(rp, nullptr, sys_fb_mask,
+                                if (!pack_fb_fetch_descriptors(rp, nullptr, limits.chip_id, sys_fb_mask,
                                                                sys_fb_desc_words, sys_fb_tex_count)) {
                                     g_pm4_last_tag = "sys_fb_pack";
                                     return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
