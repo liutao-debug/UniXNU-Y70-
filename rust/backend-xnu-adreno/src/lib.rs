@@ -2180,6 +2180,11 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         req: &ResourceAllocRequest,
     ) -> Result<PreparedOwnedBoAlloc, XnuAdrenoError> {
         self.last_failed_rollback_token = None;
+        if req.layout == native_metal_schema::ImageLayout::Ubwc6 as u16 {
+            return Err(XnuAdrenoError::InvalidArgument(
+                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
+            ));
+        }
         if req.external_handle.is_some() {
             return Err(XnuAdrenoError::InvalidArgument(
                 "prepare_owned_alloc does not accept external_handle",
@@ -2382,6 +2387,11 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         req: &ResourceAllocRequest,
     ) -> Result<PreparedHostImport, XnuAdrenoError> {
         self.last_failed_rollback_token = None;
+        if req.layout == native_metal_schema::ImageLayout::Ubwc6 as u16 {
+            return Err(XnuAdrenoError::InvalidArgument(
+                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
+            ));
+        }
         let Some(host_addr) = req.external_handle else {
             return Err(XnuAdrenoError::InvalidArgument(
                 "prepare_host_import requires external_handle",
@@ -5772,6 +5782,11 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
         req: &ResourceAllocRequest,
     ) -> Result<NmResourceDescriptor, Self::Error> {
         self.last_failed_rollback_token = None;
+        if req.layout == native_metal_schema::ImageLayout::Ubwc6 as u16 {
+            return Err(XnuAdrenoError::InvalidArgument(
+                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
+            ));
+        }
         let page_sz = u64::from(ADRENO740_PAGE_BYTES);
         let align = u64::from(req.align_bytes.max(ADRENO740_PAGE_BYTES));
         if !align.is_power_of_two() {
@@ -8794,5 +8809,12 @@ mod a829_tests {
         assert!(va >= native_metal_schema::ADRENO829_VA_START);
         assert!(va < native_metal_schema::ADRENO829_VA_START + native_metal_schema::ADRENO829_VA_SIZE);
         assert!(va < (1u64 << 39));
+        let mut compressed = req;
+        compressed.layout = ImageLayout::Ubwc6 as u16;
+        assert!(backend.prepare_owned_alloc(&compressed).is_err());
+        assert!(backend.allocate_or_import(&compressed).is_err());
+        compressed.external_handle = Some(4096);
+        assert!(backend.prepare_host_import(&compressed).is_err());
+        assert!(backend.allocate_or_import(&compressed).is_err());
     }
 }

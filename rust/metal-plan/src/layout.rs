@@ -226,6 +226,24 @@ pub struct Ubwc6Layout {
     pub total_bo_bytes: u64,
 }
 
+impl Ubwc6Layout {
+    /// Resolve the independent pixel and metadata offsets for a single mip/layer.
+    pub fn subresource(&self, mip: u32, layer: u32) -> Option<Ubwc6Mip> {
+        let mut level = *self.levels.get(mip as usize)?;
+        let layer_bytes = self.pixel_layer_stride.checked_add(self.flag_layer_stride)?;
+        if layer_bytes == 0 || u64::from(layer) >= self.total_bo_bytes / layer_bytes {
+            return None;
+        }
+        level.pixel_offset = level.pixel_offset.checked_add(
+            self.pixel_layer_stride.checked_mul(u64::from(layer))?)?;
+        if let Some(flags) = &mut level.flags {
+            flags.offset = flags.offset.checked_add(
+                self.flag_layer_stride.checked_mul(u64::from(layer))?)?;
+        }
+        Some(level)
+    }
+}
+
 /// A829 2D/array UBWC plane geometry from pinned Mesa 85fda3b36405:
 /// `fdl6_layout_image`, `fdl_pitch`, and `fdl_level_linear`. This computes storage
 /// only; it does not describe the in-plane swizzle or program GPU registers.
@@ -318,6 +336,14 @@ fn a829_ubwc6_odd_extent_and_linear_mip_tail() {
     assert_eq!(l.levels[3].pixel_offset, 57344);
     assert!(l.levels[3].flags.is_none() && l.levels[4].flags.is_none());
     assert_eq!(l.levels[4].pixel_rows, 4);
+    let layer1 = l.subresource(2, 1).unwrap();
+    assert_eq!(layer1.pixel_offset, l.levels[2].pixel_offset + 36864);
+    assert_eq!(layer1.flags.unwrap().offset, 20480);
+    let tail = l.subresource(3, 1).unwrap();
+    assert_eq!(tail.pixel_offset, 94208);
+    assert!(tail.flags.is_none());
+    assert!(l.subresource(0, 2).is_none());
+    assert!(l.subresource(5, 0).is_none());
 }
 
 #[test]
