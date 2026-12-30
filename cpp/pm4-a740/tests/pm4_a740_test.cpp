@@ -16256,10 +16256,16 @@ void test_a829_a8xx_descriptors() {
         ubwc.mip_levels = 5;
         ubwc.sample_count = 1;
         ubwc.pixel_format = NM_FMT_RGBA8_UNORM;
-        ubwc.layout = NM_LAYOUT_UBWC_4;
+        ubwc.layout = NM_LAYOUT_UBWC_6;
         ubwc.tex_type = NM_A740_TEX_2D_ARRAY;
-        uint32_t words[16]{};
-        assert(nm_a829_pack_texture_descriptor(&ubwc, words) == NM_EMIT_OK);
+        uint32_t words[16]{}, legacy[16]{};
+        assert(nm_pack_texture_descriptor_ex_for_chip(NM_ADRENO829_CHIP_ID, &ubwc,
+                                                       nullptr, 0.0f, words) == NM_EMIT_OK);
+        assert(nm_pack_texture_descriptor_ex_for_chip(NM_ADRENO740_CHIP_ID, &ubwc,
+                                                       nullptr, 0.0f, legacy) == NM_EMIT_ERR_INVALID_ARGUMENT);
+        ubwc.layout = NM_LAYOUT_UBWC_4;
+        assert(nm_a829_pack_texture_descriptor(&ubwc, legacy) == NM_EMIT_OK);
+        assert(std::memcmp(words, legacy, sizeof(words)) == 0);
         assert(words[0] == 24576u);
         assert((words[4] & A8XX_TEX_MEMOBJ_4_FLAG) != 0);
         assert((words[4] & A8XX_TEX_MEMOBJ_4_TILE_ALL) == 0);

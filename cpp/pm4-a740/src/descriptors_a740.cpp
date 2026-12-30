@@ -1602,7 +1602,8 @@ NmEmitStatus nm_a829_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
     }
     if (params->layout != NM_LAYOUT_LINEAR &&
         params->layout != NM_LAYOUT_TILED_6_3 &&
-        params->layout != NM_LAYOUT_UBWC_4) {
+        params->layout != NM_LAYOUT_UBWC_4 &&
+        params->layout != NM_LAYOUT_UBWC_6) {
         return NM_EMIT_ERR_INVALID_ARGUMENT;
     }
 
@@ -1658,7 +1659,10 @@ NmEmitStatus nm_a829_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
         return NM_EMIT_OK;
     }
 
-    const bool is_ubwc = (params->layout == NM_LAYOUT_UBWC_4);
+    // Preserve the existing A829 descriptor caller contract while userspace
+    // allocation and views migrate to the explicit UBWC6 layout tag.
+    const bool is_ubwc = params->layout == NM_LAYOUT_UBWC_6 ||
+                         params->layout == NM_LAYOUT_UBWC_4;
     if ((params->gpu_va & 0x3FULL) != 0) {
         return NM_EMIT_ERR_INVALID_ALIGNMENT;
     }

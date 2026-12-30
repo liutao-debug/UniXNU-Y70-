@@ -109,6 +109,7 @@ pub enum ImageLayout {
     Gmem = 2,
     Tiled6_3 = 3,
     ScanoutLinear = 4,
+    Ubwc6 = 5,
 }
 
 #[repr(u32)]

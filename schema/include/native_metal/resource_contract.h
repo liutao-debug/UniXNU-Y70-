@@ -83,6 +83,7 @@ enum NmImageLayout {
     NM_LAYOUT_GMEM           = 2,
     NM_LAYOUT_TILED_6_3      = 3,
     NM_LAYOUT_SCANOUT_LINEAR = 4,
+    NM_LAYOUT_UBWC_6         = 5,
 };
 
 enum NmCoherencyMode {
