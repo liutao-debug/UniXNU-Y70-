@@ -132,6 +132,14 @@ def run_pm4_a740_tests(repo_root: Path) -> None:
             check=True,
         )
 
+        subprocess.run(
+            ["cargo", "test", "-p", "backend-xnu-adreno",
+             "a829_tests::a829_ubwc6_mock_init_and_rollback", "--", "--exact", "--ignored"],
+            cwd=repo_root,
+            env={**os.environ, "NM_A829_CLEAR_TEST_ENCODER": str(bin_path)},
+            check=True,
+        )
+
         if GOLDEN_CFFDUMP is None or not GOLDEN_CFFDUMP.is_file():
             if os.environ.get("NM_REQUIRE_CFFDUMP") == "1":
                 raise SystemExit(

@@ -9,6 +9,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16421,6 +16422,27 @@ void test_a829_a8xx_descriptors() {
 }
 
 int main(int argc, char **argv) {
+    // Test-only bridge: use the real encoder with addresses supplied by the Rust mock.
+    if (argc == 5 && !std::strcmp(argv[1], "--encode-a829-ubwc6-clear")) {
+        uint64_t args[3]{};
+        for (int i = 0; i < 3; ++i) {
+            char *end = nullptr;
+            errno = 0;
+            const auto val = std::strtoull(argv[i + 2], &end, 10);
+            if (errno || end == argv[i + 2] || *end || argv[i + 2][0] == '-') return 2;
+            args[i] = val;
+        }
+        nm::pm4::IbLimits limits{};
+        limits.chip_id = NM_ADRENO829_CHIP_ID;
+        limits.emit_ib1_preamble = false;
+        nm::pm4::IbWriter writer(limits);
+        const NmResourceToken token{1u, 1u, NM_RES_BUFFER, 0u};
+        nm::pm4::SegmentedBatch batch{};
+        if (writer.emit_a829_ubwc6_metadata_clear(token, args[0], args[1], args[2]) != NM_EMIT_OK ||
+            writer.finish(batch) != NM_EMIT_OK || batch.segments.size() != 1) return 1;
+        for (uint32_t word : batch.words) std::printf("%08x\n", word);
+        return 0;
+    }
     test_standalone_scanout();
     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
     const char *full_rd = (argc >= 2) ? argv[1] : nullptr;

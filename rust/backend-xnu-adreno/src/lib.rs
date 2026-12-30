@@ -8840,14 +8840,29 @@ mod a829_tests {
     }
 
     #[test]
+    #[ignore = "requires the C++ encoder; run tools/run_cpp_tests.py"]
     fn a829_ubwc6_mock_init_and_rollback() {
-        // A marker stands in for execution here. The actual A8XX clear packet
-        // encoding is tested independently by test_a829_ubwc6_metadata_clear.
-        let encode = |addr: NmGpuAddress, bytes| {
+        let encoder = std::env::var_os("NM_A829_CLEAR_TEST_ENCODER")
+            .expect("run tools/run_cpp_tests.py to build the C++ encoder");
+        let encode = |addr: NmGpuAddress, bytes: u64| {
             assert_eq!(bytes, 24576);
             assert!(addr.size_bytes >= 98304);
             assert_eq!(addr.va % 4096, 0);
-            Ok(vec![0x7010_0001, 0])
+            let output = std::process::Command::new(&encoder)
+                .arg("--encode-a829-ubwc6-clear")
+                .args([addr.va.to_string(), addr.size_bytes.to_string(), bytes.to_string()])
+                .output().expect("run C++ clear encoder");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let words: Vec<u32> = std::str::from_utf8(&output.stdout).unwrap().lines()
+                .map(|word| u32::from_str_radix(word, 16).unwrap()).collect();
+            // Check the actual destination VA and rectangle carried into submit_ibs.
+            let dst = words.windows(10).find(|w| w[0] == 0x8c18 && w[2] == 0x8c19)
+                .expect("A2D destination registers");
+            assert_eq!(u64::from(dst[1]) | (u64::from(dst[3]) << 32), addr.va);
+            assert_eq!((dst[8], dst[9]), (0x8506, 0x0005_0fff));
+            assert!(words.iter().any(|w| (w >> 28, (w >> 16) & 0x7f) == (7, 0x2c)),
+                    "expected CP_BLIT");
+            Ok(words)
         };
         for fail in [None, Some(method::BO_MAP), Some(method::SUBMIT), Some(method::WAIT_FENCE)] {
             let mut transport = MockXnuTransport::default();
