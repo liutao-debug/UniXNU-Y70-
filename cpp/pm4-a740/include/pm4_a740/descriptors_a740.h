@@ -231,6 +231,11 @@ NmEmitStatus nm_a829_pack_sampler_descriptor(const NmA740SamplerDescParams *para
 
 /* Chip-aware dispatchers: A829 selects the A8XX packers above, every other chip id keeps the
  * A740/A750 packers unchanged. */
+/* A829 uses a native buffer descriptor without A7XX emulation words. */
+NmEmitStatus nm_pack_buffer_descriptor_for_chip(uint32_t chip_id, uint64_t gpu_va,
+                                               uint64_t size_bytes, uint32_t out_dwords[16]);
+NmEmitStatus nm_pack_buffer_u8_descriptor_for_chip(uint32_t chip_id, uint64_t gpu_va,
+                                                  uint64_t size_bytes, uint32_t out_dwords[16]);
 NmEmitStatus nm_pack_texture_descriptor_for_chip(uint32_t chip_id,
                                                  const NmA740TextureDescParams *params,
                                                  uint32_t out_dwords[16]);

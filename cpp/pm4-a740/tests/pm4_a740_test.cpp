@@ -16109,6 +16109,23 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
 }
 
 void test_a829_a8xx_descriptors() {
+    {
+        constexpr uint64_t va = 0x1280000034ULL;
+        uint32_t words[16]{};
+        assert(nm_pack_buffer_descriptor_for_chip(NM_ADRENO829_CHIP_ID, va, 5, words) == NM_EMIT_OK);
+        assert(words[0] == 0x80000034u && words[2] == 4u);
+        assert((words[3] & A8XX_TEX_MEMOBJ_3_FMT__MASK) == A8XX_TEX_MEMOBJ_3_FMT(FMT6_16_UINT));
+        for (unsigned i = 5; i < 16; ++i) assert(words[i] == 0);
+        assert(nm_pack_buffer_u8_descriptor_for_chip(NM_ADRENO829_CHIP_ID, va + 1, 5, words) == NM_EMIT_OK);
+        assert(words[0] == 0x80000035u && words[2] == 5u);
+        assert((words[3] & A8XX_TEX_MEMOBJ_3_FMT__MASK) == A8XX_TEX_MEMOBJ_3_FMT(FMT6_8_UINT));
+        assert(nm_pack_buffer_descriptor_for_chip(NM_ADRENO829_CHIP_ID, va + 1, 5, words) == NM_EMIT_ERR_INVALID_ALIGNMENT);
+        assert(nm_pack_buffer_u8_descriptor_for_chip(NM_ADRENO829_CHIP_ID, (1ULL << 39) - 1, 2, words) == NM_EMIT_ERR_INVALID_ARGUMENT);
+        uint32_t legacy[16]{};
+        assert(nm_a740_pack_buffer_descriptor(va, 5, legacy) == NM_EMIT_OK);
+        assert(nm_pack_buffer_descriptor_for_chip(NM_ADRENO740_CHIP_ID, va, 5, words) == NM_EMIT_OK);
+        assert(std::memcmp(legacy, words, sizeof(words)) == 0);
+    }
     NmA740TextureDescParams p{};
     p.gpu_va = 0x0000000100000040ULL;
     p.width = 64; p.height = 64; p.depth_or_layers = 1;

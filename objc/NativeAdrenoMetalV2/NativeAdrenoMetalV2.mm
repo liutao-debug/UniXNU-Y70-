@@ -15311,9 +15311,9 @@ static BOOL nm_v2_dispatch_ycbcr_csc_if_needed(NMV2DeviceState *st,
 
             const uint64_t dstBytes = (uint64_t)dstBpr * (uint64_t)h;
             const BOOL packOk =
-                (nm_a740_pack_texture_descriptor(&tp, (uint32_t *)(poolPtr + 0u)) == NM_EMIT_OK) &&
-                (nm_a740_pack_sampler_descriptor(&sp, (uint32_t *)(poolPtr + 64u)) == NM_EMIT_OK) &&
-                (nm_a740_pack_buffer_descriptor(tex->_res.gpu_va, dstBytes,
+                (nm_pack_texture_descriptor_for_chip(nm_v2_state_chip_id(st), &tp, (uint32_t *)(poolPtr + 0u)) == NM_EMIT_OK) &&
+                (nm_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(st), &sp, (uint32_t *)(poolPtr + 64u)) == NM_EMIT_OK) &&
+                (nm_pack_buffer_descriptor_for_chip(nm_v2_state_chip_id(st), tex->_res.gpu_va, dstBytes,
                                                  (uint32_t *)(poolPtr + 128u)) == NM_EMIT_OK) &&
                 (nm_a740_pack_ubo_descriptor(descPool.gpu_va + 256ULL, 16ULL,
                                               (uint32_t *)(poolPtr + 192u)) == NM_EMIT_OK);
@@ -31128,7 +31128,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
                 // for single-instruction `isam.1d (u32)(x)` through 32 KiB/SP TP L1 cache.
                 leaseTargetInBatch(patchBatch, live.res);
                 const uint64_t remain = std::min<uint64_t>(live.remain, kMaxU8BufBytes);
-                if (nm_a740_pack_buffer_u8_descriptor(va, remain, dstDesc) != NM_EMIT_OK) {
+                if (nm_pack_buffer_u8_descriptor_for_chip(nm_v2_state_chip_id(tpSt), va, remain, dstDesc) != NM_EMIT_OK) {
                     memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
                 }
             } else if (p.isSsbo == 1u) {
@@ -31138,7 +31138,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
                 if ((va & 1ULL) == 0ULL) {
                     leaseTargetInBatch(patchBatch, live.res);
                     const uint64_t remain = std::min<uint64_t>(live.remain, kMaxSsboBytes);
-                    if (nm_a740_pack_buffer_descriptor(va, remain, dstDesc) != NM_EMIT_OK) {
+                    if (nm_pack_buffer_descriptor_for_chip(nm_v2_state_chip_id(tpSt), va, remain, dstDesc) != NM_EMIT_OK) {
                         memset(dstDesc, 0, NM_A740_BINDLESS_DESC_BYTES);
                     }
                 } else {
@@ -38788,7 +38788,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
                         ? nm_v2_pack_ubo_or_stage(_cmdBuf, b, _boundOffsets[encSlot], sz,
                                                   slotPtr(NM_A740_SLOT_BUFFER_BASE + slot), &boundRes, &boundOff,
                                                   NO, _pipeline->_uboSlotSizes[slot])
-                        : nm_a740_pack_buffer_descriptor(va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot));
+                        : nm_pack_buffer_descriptor_for_chip(nm_v2_state_chip_id(nm_v2_cb_device_state(_cmdBuf)), va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot));
                     if (pst != NM_EMIT_OK) {
                         NMV2_LOCK(_cmdBuf) {
                             _cmdBuf->_error = nm_make_error(
@@ -38854,7 +38854,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
                     const NmEmitStatus pst = isUbo
                         ? nm_a740_pack_ubo_descriptor(tbVa, sz,
                                                       slotPtr(NM_A740_SLOT_BUFFER_BASE + slot))
-                        : nm_a740_pack_buffer_descriptor(tbVa, sz,
+                        : nm_pack_buffer_descriptor_for_chip(nm_v2_state_chip_id(nm_v2_cb_device_state(_cmdBuf)), tbVa, sz,
                                                          slotPtr(NM_A740_SLOT_BUFFER_BASE + slot));
                     if (pst != NM_EMIT_OK) {
                         NMV2_LOCK(_cmdBuf) {
@@ -41203,7 +41203,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
                                                       nullptr, YES, declUboSz)
                             : (isUbo
                                 ? nm_a740_pack_ubo_descriptor(va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot))
-                                : nm_a740_pack_buffer_descriptor(va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot)));
+                                : nm_pack_buffer_descriptor_for_chip(nm_v2_state_chip_id(nm_v2_cb_device_state(_cmdBuf)), va, sz, slotPtr(NM_A740_SLOT_BUFFER_BASE + slot)));
                         if (pst != NM_EMIT_OK) {
                             [self _recordError:NM_V2_ERR_INVALID_ARG
                                        message:[NSString stringWithFormat:@"graphics set %u buffer slot %u descriptor pack failed (status=%d, va=0x%llx, sz=%llu)",

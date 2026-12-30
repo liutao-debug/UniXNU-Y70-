@@ -1539,6 +1539,41 @@ enum a8xx_tex_swiz map_a8xx_swiz(enum a6xx_tex_swiz s) {
 
 extern "C" {
 
+static NmEmitStatus pack_a829_buffer_view(uint64_t gpu_va, uint64_t size_bytes,
+                                           uint16_t format, uint32_t out_dwords[16]) {
+    constexpr uint64_t kVaLimit = 1ULL << 39u;
+    if (!out_dwords || gpu_va == 0 || gpu_va >= kVaLimit ||
+        size_bytes == 0 || size_bytes > UINT32_MAX || size_bytes > kVaLimit - gpu_va) {
+        return NM_EMIT_ERR_INVALID_ARGUMENT;
+    }
+    const bool ssbo = format == NM_FMT_R16_UINT;
+    if (ssbo && (gpu_va & 1u)) return NM_EMIT_ERR_INVALID_ALIGNMENT;
+    NmA740TextureDescParams view{};
+    view.gpu_va = gpu_va;
+    // Preserve the SSBO tail granularity required by the compiler's sub-dword RMW lowering.
+    view.width = static_cast<uint32_t>(!ssbo ? size_bytes :
+        ((gpu_va & 3u) == 0 ? ((size_bytes + 3u) / 4u) * 2u : (size_bytes + 1u) / 2u));
+    view.height = 1;
+    view.layout = NM_LAYOUT_LINEAR;
+    view.tex_type = NM_A740_TEX_BUFFER;
+    view.pixel_format = format;
+    return nm_a829_pack_texture_descriptor(&view, out_dwords);
+}
+
+NmEmitStatus nm_pack_buffer_descriptor_for_chip(uint32_t chip_id, uint64_t gpu_va,
+                                               uint64_t size_bytes, uint32_t out_dwords[16]) {
+    return chip_id == NM_ADRENO829_CHIP_ID
+        ? pack_a829_buffer_view(gpu_va, size_bytes, NM_FMT_R16_UINT, out_dwords)
+        : nm_a740_pack_buffer_descriptor(gpu_va, size_bytes, out_dwords);
+}
+
+NmEmitStatus nm_pack_buffer_u8_descriptor_for_chip(uint32_t chip_id, uint64_t gpu_va,
+                                                  uint64_t size_bytes, uint32_t out_dwords[16]) {
+    return chip_id == NM_ADRENO829_CHIP_ID
+        ? pack_a829_buffer_view(gpu_va, size_bytes, NM_FMT_R8_UINT, out_dwords)
+        : nm_a740_pack_buffer_u8_descriptor(gpu_va, size_bytes, out_dwords);
+}
+
 NmEmitStatus nm_a829_pack_texture_descriptor(const NmA740TextureDescParams *params,
                                              uint32_t out_dwords[16]) {
     return nm_a829_pack_texture_descriptor_ex(params, nullptr, 0.0f, out_dwords);
