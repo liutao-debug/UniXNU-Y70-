@@ -227,6 +227,24 @@ pub struct Ubwc6Layout {
 }
 
 impl Ubwc6Layout {
+    /// Contiguous metadata prefix for the Gen8 initialization blit. Includes
+    /// padding and all array layers, but never touches the pixel plane.
+    pub fn metadata_clear_bytes(&self) -> Option<u64> {
+        let bytes = self.levels.first()?.pixel_offset;
+        if bytes == 0 || bytes % 4096 != 0 || self.flag_layer_stride == 0 {
+            return None;
+        }
+        let layer_bytes = self.pixel_layer_stride.checked_add(self.flag_layer_stride)?;
+        let layers = bytes.checked_div(self.flag_layer_stride)?;
+        if layers.checked_mul(self.flag_layer_stride)? != bytes
+            || self.pixel_layer_stride == 0
+            || layers.checked_mul(layer_bytes)? != self.total_bo_bytes
+        {
+            return None;
+        }
+        Some(bytes)
+    }
+
     /// Resolve the independent pixel and metadata offsets for a single mip/layer.
     pub fn subresource(&self, mip: u32, layer: u32) -> Option<Ubwc6Mip> {
         let mut level = *self.levels.get(mip as usize)?;
@@ -344,6 +362,28 @@ fn a829_ubwc6_odd_extent_and_linear_mip_tail() {
     assert!(tail.flags.is_none());
     assert!(l.subresource(0, 2).is_none());
     assert!(l.subresource(5, 0).is_none());
+}
+
+#[test]
+fn a829_ubwc6_metadata_clear_excludes_pixels() {
+    let rgba = PixelFormat::Rgba8Unorm as u16;
+    let mut l = compute_a829_ubwc6_layout(65, 33, rgba, 1, 5, 2).unwrap();
+    let bytes = l.metadata_clear_bytes().unwrap();
+    assert_eq!(bytes, 24576);
+    for layer in 0..2 {
+        for mip in 0..5 {
+            let sub = l.subresource(mip, layer).unwrap();
+            assert!(sub.pixel_offset >= bytes);
+            if let Some(flag) = sub.flags {
+                assert!(flag.offset + u64::from(flag.pitch) * u64::from(flag.rows) <= bytes);
+            }
+        }
+    }
+    l.levels[0].pixel_offset += 4096;
+    assert_eq!(l.metadata_clear_bytes(), None);
+    l.levels[0].pixel_offset -= 4096;
+    l.total_bo_bytes -= 1;
+    assert_eq!(l.metadata_clear_bytes(), None);
 }
 
 #[test]
