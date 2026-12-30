@@ -200,6 +200,135 @@ const fn ubwc_blocksize(pixel_format: u16, base_cpp: u32, samples: u32) -> Optio
     }
 }
 
+/// Per-level storage for a layer-first A829 2D image. All offsets are BO-relative
+/// for layer zero; use the independent pixel/flag layer strides for other layers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Ubwc6Mip {
+    pub pixel_offset: u64,
+    pub pixel_pitch: u32,
+    pub pixel_rows: u32,
+    /// Absent for a linear tail level (which has no flag plane).
+    pub flags: Option<Ubwc6Flags>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ubwc6Flags {
+    pub offset: u64,
+    pub pitch: u32,
+    pub rows: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ubwc6Layout {
+    pub levels: Vec<Ubwc6Mip>,
+    pub pixel_layer_stride: u64,
+    pub flag_layer_stride: u64,
+    pub total_bo_bytes: u64,
+}
+
+/// A829 2D/array UBWC plane geometry from pinned Mesa 85fda3b36405:
+/// `fdl6_layout_image`, `fdl_pitch`, and `fdl_level_linear`. This computes storage
+/// only; it does not describe the in-plane swizzle or program GPU registers.
+/// Combined depth/stencil and multi-plane imports need separate plane handling.
+pub fn compute_a829_ubwc6_layout(
+    width: u32,
+    height: u32,
+    pixel_format: u16,
+    samples: u32,
+    mips: u32,
+    layers: u32,
+) -> Option<Ubwc6Layout> {
+    const FALLBACK_WIDTH: u32 = 16;
+    if !(FALLBACK_WIDTH..=16384).contains(&width)
+        || !(1..=16384).contains(&height)
+        || !(1..=2048).contains(&layers)
+        || !matches!(samples, 1 | 2 | 4)
+        || mips == 0
+        || mips > 32 - width.max(height).leading_zeros()
+        || (mips > 1 && samples != 1)
+        || pixel_format == PixelFormat::Depth32FloatStencil8 as u16
+    {
+        return None;
+    }
+    let base_cpp = base_cpp_ubwc(pixel_format);
+    let (bw, bh) = ubwc_blocksize(pixel_format, base_cpp, samples)?;
+    let cpp = base_cpp * samples;
+    let (pitch_align, tile_rows) = if is_r8g8_2comp_format(pixel_format) && samples == 1 {
+        (128, 32)
+    } else if cpp == 2 {
+        (256, 16)
+    } else {
+        (64 * cpp, 16)
+    };
+    let depth = pixel_format == PixelFormat::Depth16Unorm as u16
+        || pixel_format == PixelFormat::Depth32Float as u16;
+    let pitch0 = align_up_u32(width * cpp, pitch_align);
+    let (flag_w, flag_h, flag_h_align) = if mips > 1 {
+        (width.next_power_of_two(), height.next_power_of_two(), 64)
+    } else {
+        (width, height, 16)
+    };
+    let flag_pitch0 = align_up_u32(ceil_div_u32(flag_w, bw), 64);
+    let flag_rows0 = align_up_u32(ceil_div_u32(flag_h, bh), flag_h_align);
+    let mut pixel_cursor = 0;
+    let mut flag_cursor = 0;
+    let mut levels = Vec::with_capacity(mips as usize);
+    for level in 0..mips {
+        let tiled = depth || (width >> level).max(1) >= FALLBACK_WIDTH;
+        let pixel_pitch = align_up_u32((pitch0 >> level).max(1), pitch_align);
+        let row_align = if tiled { tile_rows } else if level + 1 == mips { 4 } else { 1 };
+        let pixel_rows = align_up_u32((height >> level).max(1), row_align);
+        let pixel_offset = pixel_cursor;
+        pixel_cursor += u64::from(pixel_pitch) * u64::from(pixel_rows);
+        let flags = if tiled {
+            pixel_cursor = align_up_u64(pixel_cursor, 4096);
+            let pitch = align_up_u32((flag_pitch0 >> level).max(1), 64);
+            let rows = align_up_u32((flag_rows0 >> level).max(1), flag_h_align);
+            let offset = flag_cursor;
+            flag_cursor += align_up_u64(u64::from(pitch) * u64::from(rows), 4096);
+            Some(Ubwc6Flags { offset, pitch, rows })
+        } else {
+            None
+        };
+        levels.push(Ubwc6Mip { pixel_offset, pixel_pitch, pixel_rows, flags });
+    }
+    let pixel_layer_stride = align_up_u64(pixel_cursor, 4096);
+    let flags_bytes = flag_cursor * u64::from(layers);
+    for level in &mut levels {
+        level.pixel_offset += flags_bytes;
+    }
+    Some(Ubwc6Layout {
+        levels,
+        pixel_layer_stride,
+        flag_layer_stride: flag_cursor,
+        total_bo_bytes: flags_bytes + pixel_layer_stride * u64::from(layers),
+    })
+}
+
+#[test]
+fn a829_ubwc6_odd_extent_and_linear_mip_tail() {
+    let l = compute_a829_ubwc6_layout(65, 33, PixelFormat::Rgba8Unorm as u16, 1, 5, 2).unwrap();
+    assert_eq!(l.flag_layer_stride, 12288);
+    assert_eq!(l.pixel_layer_stride, 36864);
+    assert_eq!(l.total_bo_bytes, 98304);
+    assert_eq!(l.levels[0].pixel_offset, 24576);
+    assert_eq!(l.levels[0].pixel_pitch, 512);
+    assert_eq!(l.levels[0].pixel_rows, 48);
+    assert_eq!(l.levels[2].flags.unwrap().offset, 8192);
+    assert_eq!(l.levels[3].pixel_offset, 57344);
+    assert!(l.levels[3].flags.is_none() && l.levels[4].flags.is_none());
+    assert_eq!(l.levels[4].pixel_rows, 4);
+}
+
+#[test]
+fn a829_ubwc6_keeps_depth_tail_tiled() {
+    let l = compute_a829_ubwc6_layout(32, 17, PixelFormat::Depth32Float as u16, 1, 6, 1).unwrap();
+    assert_eq!(l.flag_layer_stride, 6 * 4096);
+    assert!(l.levels.iter().all(|level| level.flags.is_some()));
+    assert!(compute_a829_ubwc6_layout(15, 32, PixelFormat::Rgba8Unorm as u16, 1, 1, 1).is_none());
+    assert!(compute_a829_ubwc6_layout(32, 32, PixelFormat::Depth32FloatStencil8 as u16, 1, 1, 1).is_none());
+}
+
 /// Computes the exact Adreno 740 UBWC 4.0 layout matching `nm_a740_compute_ubwc4_layout` and
 /// pinned Mesa `85fda3b36405` (`fd6_layout.c`, `fd6_view.cc`) bit-for-bit.
 pub fn compute_ubwc4_layout(
