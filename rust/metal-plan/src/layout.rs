@@ -242,7 +242,30 @@ impl Ubwc6Layout {
         {
             return None;
         }
-        Some(bytes)
+        let pixel_end = bytes.checked_add(self.pixel_layer_stride)?;
+        let mut last_pixel_end = bytes;
+        let mut last_flag_end = 0;
+        for level in &self.levels {
+            let end = level.pixel_offset.checked_add(
+                u64::from(level.pixel_pitch) * u64::from(level.pixel_rows),
+            )?;
+            if level.pixel_pitch == 0 || level.pixel_rows == 0
+                || level.pixel_offset < last_pixel_end || end > pixel_end
+            {
+                return None;
+            }
+            last_pixel_end = end;
+            if let Some(flags) = level.flags {
+                let end = flags.offset.checked_add(u64::from(flags.pitch) * u64::from(flags.rows))?;
+                if flags.pitch == 0 || flags.rows == 0
+                    || flags.offset < last_flag_end || end > self.flag_layer_stride
+                {
+                    return None;
+                }
+                last_flag_end = end;
+            }
+        }
+        (last_flag_end != 0).then_some(bytes)
     }
 
     /// Resolve the independent pixel and metadata offsets for a single mip/layer.
@@ -382,6 +405,14 @@ fn a829_ubwc6_metadata_clear_excludes_pixels() {
     l.levels[0].pixel_offset += 4096;
     assert_eq!(l.metadata_clear_bytes(), None);
     l.levels[0].pixel_offset -= 4096;
+    let original_tail = l.levels[4];
+    l.levels[4].pixel_offset = bytes - 1;
+    assert_eq!(l.metadata_clear_bytes(), None);
+    l.levels[4] = original_tail;
+    let original_flags = l.levels[2].flags;
+    l.levels[2].flags.as_mut().unwrap().offset = l.flag_layer_stride;
+    assert_eq!(l.metadata_clear_bytes(), None);
+    l.levels[2].flags = original_flags;
     l.total_bo_bytes -= 1;
     assert_eq!(l.metadata_clear_bytes(), None);
 }
