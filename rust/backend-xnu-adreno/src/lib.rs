@@ -8760,6 +8760,133 @@ mod a829_tests {
         ImageLayout, PixelFormat, ResourceKind, ADRENO740_CHIP_ID, ADRENO829_CHIP_ID,
     };
 
+    // Deliberately test-only. The mock transport acknowledges submissions but
+    // does not execute PM4. A real adapter must classify ambiguous submissions
+    // as in flight and hold the BO until completion or context teardown.
+    #[derive(Debug)]
+    enum InitFailure {
+        Backend(XnuAdrenoError),
+        Cleanup(NmResourceToken, XnuAdrenoError),
+        Pending(NmResourceToken, NmFenceToken),
+    }
+
+    fn init_owned_ubwc6_mock(
+        backend: &mut XnuAdrenoBackend<MockXnuTransport>,
+        encode: impl FnOnce(NmGpuAddress, u64) -> Result<Vec<u32>, XnuAdrenoError>,
+    ) -> Result<NmResourceDescriptor, InitFailure> {
+        let format = PixelFormat::Rgba8Unorm as u16;
+        let layout = metal_plan::compute_a829_ubwc6_layout(65, 33, format, 1, 5, 2).unwrap();
+        let clear_bytes = layout.metadata_clear_bytes().unwrap();
+        // Allocate an opaque GPU-only BO; do not publish it as a texture yet.
+        let mut bo = backend.allocate_or_import(&ResourceAllocRequest {
+            kind: ResourceKind::Buffer as u16,
+            size_bytes: layout.total_bo_bytes,
+            align_bytes: 4096,
+            layout: ImageLayout::Linear as u16,
+            pixel_format: PixelFormat::None as u16,
+            width: 0,
+            height: 0,
+            stride_bytes: 0,
+            visibility: NmVisibilityContract {
+                coherency_mode: CoherencyMode::OwnedCoherent as u32,
+                cpu_access_mask: 0,
+                gpu_access_mask: 3,
+                capability_flags: visibility_flags::NO_CPU_MAP,
+            },
+            external_handle: None,
+        }).map_err(InitFailure::Backend)?;
+        let fence = match encode(bo.gpu_addr, clear_bytes)
+            .and_then(|words| backend.submit_ibs(&[&words], None, 0))
+        {
+            Ok(fence) => fence,
+            Err(err) => {
+                // The mock submit failure is a definite rejection, not an
+                // ambiguous transport outcome. No GPU work can still use the BO.
+                backend.free_bo(bo.token).map_err(|e| InitFailure::Cleanup(bo.token, e))?;
+                return Err(InitFailure::Backend(err));
+            }
+        };
+        if !matches!(backend.wait(fence, 1_000_000), Ok(true)) {
+            return Err(InitFailure::Pending(bo.token, fence));
+        }
+        backend.retire(fence).map_err(|_| InitFailure::Pending(bo.token, fence))?;
+        // These fields are only observed by this unit-test harness. No FFI or
+        // production allocator exposes the BO as a UBWC6 texture.
+        bo.layout = ImageLayout::Ubwc6 as u16;
+        bo.pixel_format = format;
+        bo.width = 65;
+        bo.height = 33;
+        bo.stride_bytes = layout.levels[0].pixel_pitch;
+        Ok(bo)
+    }
+
+    #[test]
+    fn a829_ubwc6_mock_encoding_failure_releases_unsubmitted_bo() {
+        let mut transport = MockXnuTransport::default();
+        transport.chip_id = ADRENO829_CHIP_ID;
+        let mut backend = XnuAdrenoBackend::new(transport, 1).unwrap();
+        let free = backend.free_iova_bytes();
+        let live = backend.transport().live_bo_count();
+        let error = init_owned_ubwc6_mock(&mut backend, |_, _| {
+            Err(XnuAdrenoError::InvalidArgument("clear encoding failed"))
+        });
+        assert!(matches!(error, Err(InitFailure::Backend(
+            XnuAdrenoError::InvalidArgument("clear encoding failed")
+        ))));
+        assert!(backend.bos.is_empty());
+        assert_eq!(backend.transport().wait_fence_calls, 0);
+        assert_eq!(backend.transport().live_bo_count(), live);
+        assert_eq!(backend.free_iova_bytes(), free);
+    }
+
+    #[test]
+    fn a829_ubwc6_mock_init_and_rollback() {
+        // A marker stands in for execution here. The actual A8XX clear packet
+        // encoding is tested independently by test_a829_ubwc6_metadata_clear.
+        let encode = |addr: NmGpuAddress, bytes| {
+            assert_eq!(bytes, 24576);
+            assert!(addr.size_bytes >= 98304);
+            assert_eq!(addr.va % 4096, 0);
+            Ok(vec![0x7010_0001, 0])
+        };
+        for fail in [None, Some(method::BO_MAP), Some(method::SUBMIT), Some(method::WAIT_FENCE)] {
+            let mut transport = MockXnuTransport::default();
+            transport.chip_id = ADRENO829_CHIP_ID;
+            let mut backend = XnuAdrenoBackend::new(transport, 1).unwrap();
+            let free = backend.free_iova_bytes();
+            let live = backend.transport().live_bo_count();
+            backend.transport_mut().fail_method = fail;
+            match (fail, init_owned_ubwc6_mock(&mut backend, encode)) {
+                (None, Ok(bo)) => {
+                    assert_eq!(bo.layout, ImageLayout::Ubwc6 as u16);
+                    assert_eq!(backend.transport().wait_fence_calls, 1);
+                    backend.free_bo(bo.token).unwrap();
+                }
+                (Some(method::BO_MAP | method::SUBMIT), Err(InitFailure::Backend(e))) => {
+                    assert!(matches!(e, XnuAdrenoError::IoKitError { .. }));
+                    assert!(backend.bos.is_empty());
+                    assert_eq!(backend.transport().wait_fence_calls, 0);
+                }
+                (Some(method::WAIT_FENCE), Err(InitFailure::Pending(token, fence))) => {
+                    assert!(backend.bos.contains_key(&token.id));
+                    assert!(backend.free_iova_bytes() < free);
+                    backend.transport_mut().fail_method = None;
+                    assert!(backend.wait(fence, 1_000_000).unwrap());
+                    backend.retire(fence).unwrap();
+                    backend.free_bo(token).unwrap();
+                    assert!(!backend.bos.contains_key(&token.id));
+                }
+                (_, Err(InitFailure::Cleanup(token, e))) => panic!("cleanup {token:?}: {e:?}"),
+                other => panic!("unexpected initialization result: {other:?}"),
+            }
+            backend.transport_mut().fail_method = None;
+            backend.purge_ib_pool();
+            backend.purge_pm4_ring(true);
+            assert_eq!(backend.transport().live_bo_count(), live, "failure: {fail:?}");
+            assert_eq!(backend.free_iova_bytes(), free, "failure: {fail:?}");
+        }
+    }
+
     #[test]
     fn a829_device_info_matches_ace6t_kernel_contract() {
         let info = device_info_for_chip(ADRENO829_CHIP_ID);
