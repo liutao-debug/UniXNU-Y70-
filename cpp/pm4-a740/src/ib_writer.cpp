@@ -2321,6 +2321,80 @@ NmEmitStatus IbWriter::emit_a740_submit_end_sync() {
     return NM_EMIT_OK;
 }
 
+NmEmitStatus IbWriter::emit_a829_ubwc6_metadata_clear(NmResourceToken token, uint64_t va,
+                                                       uint64_t bo_bytes, uint64_t metadata_bytes) {
+    constexpr uint32_t pitch = 4096u, max_rows = 16384u;
+    constexpr uint64_t va_limit = 1ull << 39;
+    if (chip_id() != NM_ADRENO829_CHIP_ID || in_pass() || va == 0 || va >= va_limit ||
+        metadata_bytes == 0 || metadata_bytes >= bo_bytes || bo_bytes > va_limit - va ||
+        ((va | metadata_bytes) & (pitch - 1u)) != 0)
+        return NM_EMIT_ERR_INVALID_ARGUMENT;
+
+    // Mesa 85fda3b36405: fd6_clear_ubwc<A8XX>. Each chunk is a complete sequence
+    // so an IB split never depends on inherited A2D register state or cache contents.
+    const uint32_t solid = A6XX_RB_A2D_BLT_CNTL_MASK(0xf) |
+        A6XX_RB_A2D_BLT_CNTL_COLOR_FORMAT(FMT6_8_UNORM) | A6XX_RB_A2D_BLT_CNTL_SOLID_COLOR;
+    const uint32_t setup[] = {
+        1, 0,
+        REG_A6XX_RB_A2D_BLT_CNTL, solid,
+        REG_A8XX_GRAS_A2D_BLT_CNTL, solid,
+        REG_A8XX_TPL1_A2D_BLT_CNTL, A7XX_TPL1_A2D_BLT_CNTL_TYPE(A6XX_TEX_2D),
+        REG_A7XX_SP_A2D_OUTPUT_INFO, A7XX_SP_A2D_OUTPUT_INFO_COLOR_FORMAT(FMT6_8_UNORM) |
+            A7XX_SP_A2D_OUTPUT_INFO_MASK(0xf),
+        REG_A6XX_RB_A2D_PIXEL_CNTL, 0,
+        REG_A7XX_TPL1_A2D_SRC_TEXTURE_INFO, 0,
+        REG_A7XX_TPL1_A2D_SRC_TEXTURE_SIZE, 0,
+        REG_A8XX_TPL1_A2D_SRC_TEXTURE_BASE, 0,
+        REG_A8XX_TPL1_A2D_SRC_TEXTURE_BASE + 1, 0,
+        REG_A7XX_TPL1_A2D_SRC_TEXTURE_PITCH, 0,
+        REG_A6XX_RB_A2D_CLEAR_COLOR_DW0, 0,
+        REG_A6XX_RB_A2D_CLEAR_COLOR_DW1, 0,
+        REG_A6XX_RB_A2D_CLEAR_COLOR_DW2, 0,
+        REG_A6XX_RB_A2D_CLEAR_COLOR_DW3, 0,
+        REG_A8XX_GRAS_A2D_SRC_XMIN, 0,
+        REG_A8XX_GRAS_A2D_SRC_XMAX, 0,
+        REG_A8XX_GRAS_A2D_SRC_YMIN, 0,
+        REG_A8XX_GRAS_A2D_SRC_YMAX, 0,
+    };
+    auto event = [&](enum vgt_event_type ev) {
+        const uint32_t value = static_cast<uint32_t>(CP_EVENT_WRITE7_0(
+            .event = ev, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM).value);
+        return emit_pkt7(CP_EVENT_WRITE7, &value, 1);
+    };
+    while (metadata_bytes != 0) {
+        const uint32_t rows = static_cast<uint32_t>(std::min<uint64_t>(max_rows, metadata_bytes / pitch));
+        const uint32_t marker = A8XX_CP_SET_MARKER_0_MODE(RM6_BLIT2DSCALE);
+        const uint32_t dest[] = {
+            1, 0,
+            REG_A6XX_RB_A2D_DEST_BUFFER_INFO, A6XX_RB_A2D_DEST_BUFFER_INFO_COLOR_FORMAT(FMT6_8_UNORM),
+            REG_A6XX_RB_A2D_DEST_BUFFER_BASE, static_cast<uint32_t>(va),
+            REG_A6XX_RB_A2D_DEST_BUFFER_BASE + 1, static_cast<uint32_t>(va >> 32),
+            REG_A6XX_RB_A2D_DEST_BUFFER_PITCH, static_cast<uint32_t>(
+                A6XX_RB_A2D_DEST_BUFFER_PITCH(.rb_a2d_dest_buffer_pitch = pitch).value),
+            REG_A8XX_GRAS_A2D_DEST_TL, 0,
+            REG_A8XX_GRAS_A2D_DEST_BR, A8XX_GRAS_A2D_DEST_BR_X(pitch - 1) | A8XX_GRAS_A2D_DEST_BR_Y(rows - 1),
+        };
+        const uint32_t blit = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);
+        NmEmitStatus st = ensure_budget(67u, 1u, 0u, NM_IB_SEG_CONTAINS_BLIT);
+        if (st != NM_EMIT_OK) return st;
+        if ((st = add_bo_ref(token)) != NM_EMIT_OK ||
+            (st = emit_pkt7(CP_SET_MARKER, &marker, 1)) != NM_EMIT_OK ||
+            (st = emit_pkt7(CP_NON_CONTEXT_REG_BUNCH, setup, 38)) != NM_EMIT_OK ||
+            (st = emit_pkt7(CP_NON_CONTEXT_REG_BUNCH, dest, 14)) != NM_EMIT_OK ||
+            (st = event(DEBUG_LABEL)) != NM_EMIT_OK ||
+            (st = emit_pkt7(CP_BLIT, &blit, 1)) != NM_EMIT_OK ||
+            (st = event(CCU_CLEAN_COLOR)) != NM_EMIT_OK ||
+            (st = event(CCU_CLEAN_DEPTH)) != NM_EMIT_OK ||
+            (st = event(CACHE_CLEAN)) != NM_EMIT_OK ||
+            (st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0)) != NM_EMIT_OK)
+            return st;
+        const uint64_t bytes = uint64_t{rows} * pitch;
+        va += bytes;
+        metadata_bytes -= bytes;
+    }
+    return NM_EMIT_OK;
+}
+
 NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
     BarrierOriginScope origin(*this, NmBarrierOrigin::SegInit);
     if (hw_3d_init_emitted_ || !limits_.emit_ib1_preamble) {

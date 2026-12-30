@@ -16128,6 +16128,44 @@ void test_a829_static_submit_registers() {
     assert(!::last_reg_value(batch.words, REG_A7XX_UCHE_UNKNOWN_0E10, &unused));
 }
 
+void test_a829_ubwc6_metadata_clear() {
+    nm::pm4::IbLimits limits{};
+    limits.chip_id = NM_ADRENO829_CHIP_ID;
+    limits.max_dwords_per_ib = 112;
+    limits.emit_ib1_preamble = false;
+    nm::pm4::IbWriter writer(limits);
+    constexpr uint64_t va = 0x1fc000000ull, chunk = 4096ull * 16384;
+    const NmResourceToken token{901u, 1u, NM_RES_TEXTURE_2D, 0u};
+    assert(writer.emit_a829_ubwc6_metadata_clear(token, va, chunk, chunk) == NM_EMIT_ERR_INVALID_ARGUMENT);
+    assert(writer.emit_a829_ubwc6_metadata_clear(token, va + 1, 8192, 4096) == NM_EMIT_ERR_INVALID_ARGUMENT);
+    assert(writer.emit_a829_ubwc6_metadata_clear(token, (1ull << 39) - 4096, 8192, 4096) == NM_EMIT_ERR_INVALID_ARGUMENT);
+    assert(writer.emit_a829_ubwc6_metadata_clear(token, va, chunk + 8192, chunk + 4096) == NM_EMIT_OK);
+    nm::pm4::SegmentedBatch batch{};
+    assert(writer.finish(batch) == NM_EMIT_OK);
+    assert(batch.segments.size() == 2);
+    for (size_t j = 0; j < 2; ++j) {
+        const auto &seg = batch.segments[j];
+        auto p = batch.words.data() + seg.word_offset;
+        const auto end = p + seg.word_count;
+        while (p < end && *p != pm4_pkt7_hdr(CP_SET_MARKER, 1)) ++p;
+        assert(end - p >= 67);
+        assert(p[1] == RM6_BLIT2DSCALE);
+        assert(p[2] == pm4_pkt7_hdr(CP_NON_CONTEXT_REG_BUNCH, 38));
+        assert(p[3] == 1 && p[4] == 0);
+        auto dst = p + 41;
+        assert(dst[0] == pm4_pkt7_hdr(CP_NON_CONTEXT_REG_BUNCH, 14));
+        assert(dst[5] == REG_A6XX_RB_A2D_DEST_BUFFER_BASE);
+        assert((uint64_t{dst[8]} << 32 | dst[6]) == va + j * chunk);
+        assert(dst[13] == REG_A8XX_GRAS_A2D_DEST_BR);
+        assert(dst[14] == (j == 0 ? 0x3fff0fffu : 0xfffu));
+        assert(dst[17] == pm4_pkt7_hdr(CP_BLIT, 1));
+        assert((dst[20] & 0xff) == CCU_CLEAN_COLOR);
+        assert((dst[22] & 0xff) == CCU_CLEAN_DEPTH);
+        assert((dst[24] & 0xff) == CACHE_CLEAN);
+        assert(dst[25] == pm4_pkt7_hdr(CP_WAIT_FOR_IDLE, 0));
+    }
+}
+
 void test_a829_graphics_bindless_restore() {
     for (const bool a829 : {false, true}) {
         nm::pm4::IbLimits limits{};
@@ -16405,6 +16443,7 @@ int main(int argc, char **argv) {
     test_layer15_a740_bindless_descriptors();
     test_a829_compute_pipeline_registers();
     test_a829_compute_dispatch_packets();
+    test_a829_ubwc6_metadata_clear();
     test_a829_graphics_bindless_restore();
     test_a829_static_submit_registers();
     test_a829_a8xx_descriptors();

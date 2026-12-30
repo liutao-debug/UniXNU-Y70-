@@ -684,6 +684,11 @@ public:
     // Emit mandatory Adreno 740/750 static non-context + context init
     // once per IB1 segment (matching Mesa 85fda3b36405 tu_init_hw/fd6_emit_restore).
     NmEmitStatus ensure_a740_3d_static_init();
+
+    // Fresh owned allocation only, before its first GPU use and outside a pass.
+    NmEmitStatus emit_a829_ubwc6_metadata_clear(NmResourceToken token, uint64_t va,
+                                                uint64_t bo_bytes, uint64_t metadata_bytes);
+
     [[nodiscard]] bool hw_3d_init_emitted() const { return hw_3d_init_emitted_; }
     [[nodiscard]] bool ccu_cntl_emitted() const { return ccu_cntl_emitted_; }
     void mark_ccu_cntl_emitted() { ccu_cntl_emitted_ = true; }
