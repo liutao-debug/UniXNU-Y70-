@@ -8390,16 +8390,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
                 }
 
                 if (bindless_va != 0) {
-                    const auto bl_desc = __SP_CS_BINDLESS_BASE_DESCRIPTOR<A7XX>(
-                        0, {
-                               .desc_size = BINDLESS_DESCRIPTOR_64B,
-                               .qword = bindless_va,
-                           });
-                    st = writer.emit_reg64(bl_desc, 0);
-                    if (st != NM_EMIT_OK) return st;
-
-                    const auto upd = SP_UPDATE_CNTL(A7XX, .cs_bindless = 0xFFu);
-                    st = writer.emit_reg32(upd);
+                    st = emit_compute_bindless(writer, 0u, bindless_va);
                     if (st != NM_EMIT_OK) return st;
                     writer.set_compute_bindless(0u, bindless_va, find_token_for_va(ci, bindless_va));
                 }
@@ -8696,14 +8687,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
                 }
 
                 if (bindless_va != 0) {
-                    const auto bl_desc = __SP_CS_BINDLESS_BASE_DESCRIPTOR<A7XX>(
-                        0, {
-                               .desc_size = BINDLESS_DESCRIPTOR_64B,
-                               .qword = bindless_va,
-                           });
-                    st = writer.emit_reg64(bl_desc, 0);
-                    if (st != NM_EMIT_OK) return st;
-                    st = writer.emit_reg32(SP_UPDATE_CNTL(A7XX, .cs_bindless = 0xFFu));
+                    st = emit_compute_bindless(writer, 0u, bindless_va);
                     if (st != NM_EMIT_OK) return st;
                     writer.set_compute_bindless(0u, bindless_va, find_token_for_va(ci, bindless_va));
                 }

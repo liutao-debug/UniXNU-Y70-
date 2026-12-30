@@ -4777,15 +4777,28 @@ NmEmitStatus emit_graphics_bindless_update(IbWriter &writer, uint8_t slot_mask) 
     return writer.emit_reg32(SP_UPDATE_CNTL(A7XX, .gfx_bindless = eff_mask));
 }
 
-NmEmitStatus emit_compute_bindless(IbWriter &writer, uint32_t slot, uint64_t bindless_va) {
+NmEmitStatus emit_compute_bindless_update(IbWriter &writer) {
+    // Pinned Mesa emits SP_UPDATE_CNTL after programming descriptor bases.
+    // Its A8XX builder produces zero: Gen8 has no legacy CS_BINDLESS mask.
+    return writer.emit_reg32(writer.chip_id() == NM_ADRENO829_CHIP_ID
+        ? SP_UPDATE_CNTL(A8XX, .dword = 0u)
+        : SP_UPDATE_CNTL(A7XX, .cs_bindless = 0xFFu));
+}
+
+NmEmitStatus emit_compute_bindless(IbWriter &writer, uint32_t slot, uint64_t bindless_va,
+                                   bool update) {
     if (slot >= 8 || bindless_va == 0 || (bindless_va & 0x3Fu) != 0) {
         return NM_EMIT_ERR_INVALID_ALIGNMENT;
     }
-    const auto bl = __SP_CS_BINDLESS_BASE_DESCRIPTOR<A7XX>(
-        slot, {.desc_size = BINDLESS_DESCRIPTOR_64B, .qword = bindless_va});
+    const bool a829 = writer.chip_id() == NM_ADRENO829_CHIP_ID;
+    if (a829 && (bindless_va >> 39u) != 0u) return NM_EMIT_ERR_INVALID_ARGUMENT;
+    const struct __SP_CS_BINDLESS_BASE_DESCRIPTOR fields{
+        .desc_size = BINDLESS_DESCRIPTOR_64B, .qword = bindless_va};
+    const auto bl = a829 ? __SP_CS_BINDLESS_BASE_DESCRIPTOR<A8XX>(slot, fields)
+                         : __SP_CS_BINDLESS_BASE_DESCRIPTOR<A7XX>(slot, fields);
     NmEmitStatus st = writer.emit_reg64(bl, 0);
-    if (st != NM_EMIT_OK) return st;
-    return writer.emit_reg32(SP_UPDATE_CNTL(A7XX, .cs_bindless = 0xFFu));
+    if (st != NM_EMIT_OK || !update) return st;
+    return emit_compute_bindless_update(writer);
 }
 
 NmEmitStatus emit_shader_ubo_state(IbWriter &writer, uint32_t stage, uint32_t ubo_idx,

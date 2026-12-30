@@ -373,18 +373,13 @@ NmEmitStatus IbWriter::open_segment(bool is_continuation) {
                         st = add_bo_ref(compute_state_.bindless_tokens[s]);
                         if (st != NM_EMIT_OK) return st;
                     }
-                    const auto bl_desc = __SP_CS_BINDLESS_BASE_DESCRIPTOR<A7XX>(
-                        s, {
-                               .desc_size = BINDLESS_DESCRIPTOR_64B,
-                               .qword = compute_state_.bindless_va[s],
-                           });
-                    st = emit_reg64(bl_desc, 0);
+                    st = emit_compute_bindless(*this, s, compute_state_.bindless_va[s], false);
                     if (st != NM_EMIT_OK) return st;
                     restored_any_bl = true;
                 }
             }
             if (restored_any_bl) {
-                st = emit_reg32(SP_UPDATE_CNTL(A7XX, .cs_bindless = 0xFFu));
+                st = emit_compute_bindless_update(*this);
                 if (st != NM_EMIT_OK) return st;
             }
         }

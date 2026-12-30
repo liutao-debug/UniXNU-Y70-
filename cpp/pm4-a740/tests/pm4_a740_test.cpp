@@ -16108,6 +16108,65 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
     std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
 }
 
+void test_a829_compute_dispatch_packets() {
+    constexpr uint64_t gen = 1, shader = 0x0100123400ull, pool = 0x0200432100ull;
+    std::vector<NmResourceDescriptor> resources = {
+        make_res(1, NM_RES_SHADER_BINARY, shader, 256, gen),
+        make_res(2, NM_RES_DESCRIPTOR_POOL, pool, 4096, gen),
+    };
+    std::vector<NmCommandRecord> commands(2);
+    auto &bind = commands[0];
+    bind.opcode = NM_CMD_BIND_COMPUTE_PIPELINE;
+    bind.resource_count = 1;
+    bind.inline_args[0] = shader;
+    bind.inline_args[1] = 8;
+    bind.inline_args[2] = 8;
+    auto &dispatch = commands[1];
+    dispatch.opcode = NM_CMD_DISPATCH_COMPUTE;
+    dispatch.resource_start = 1;
+    dispatch.resource_count = 1;
+    dispatch.inline_args[0] = 7ull | (3ull << 32u);
+    dispatch.inline_args[1] = 2;
+    dispatch.inline_args[2] = 8ull | (4ull << 32u);
+    dispatch.inline_args[3] = 1;
+    dispatch.inline_args[4] = pool;
+    const auto batch = build_batch(gen, commands, resources,
+        {{0, 0, 0, shader, 4, 0}, {1, 1, 0, pool, 1, 0}}, {}, {});
+    for (const bool a829 : {false, true}) {
+        NmPm4EmitConfig config{4096, 256, 1024, 128};
+        config.chip_id = a829 ? NM_ADRENO829_CHIP_ID : NM_ADRENO740_CHIP_ID;
+        NmPm4SegmentedResult result{};
+        assert(nm_pm4_a740_emit_batch(batch.data(), batch.size(), gen, &config, &result) == NM_EMIT_OK);
+        bool dispatched = false;
+        for (size_t i = 0; i < result.word_count;) {
+            const uint32_t header = result.words[i];
+            const bool type7 = header >> 28u == 7u;
+            assert(type7 || header >> 28u == 4u);
+            const auto count = header & (type7 ? 0x7fffu : 0x7fu);
+            assert(i + count < result.word_count);
+            if (type7 && ((header >> 16u) & 0x7fu) == CP_EXEC_CS) {
+                assert(!dispatched && count == 4);
+                assert(result.words[i + 1] == 0 && result.words[i + 2] == 7 &&
+                       result.words[i + 3] == 3 && result.words[i + 4] == 2);
+                const std::vector<uint32_t> setup(result.words, result.words + i);
+                auto check = [&](uint32_t reg, uint32_t expected) {
+                    uint32_t actual = 0;
+                    assert(::last_reg_value(setup, reg, &actual) && actual == expected);
+                };
+                check(REG_A6XX_SP_CS_BASE, static_cast<uint32_t>(shader));
+                check(REG_A6XX_SP_CS_BASE + 1, static_cast<uint32_t>(shader >> 32u));
+                check(0xa9e8, static_cast<uint32_t>(pool) | BINDLESS_DESCRIPTOR_64B);
+                check(0xa9e9, static_cast<uint32_t>(pool >> 32u));
+                check(0xab1f, a829 ? 0u : (0xffu << 9u));
+                dispatched = true;
+            }
+            i += 1 + count;
+        }
+        assert(dispatched);
+        nm_pm4_a740_result_free(&result);
+    }
+}
+
 void test_a829_compute_pipeline_registers() {
     for (const bool a829 : {false, true}) {
         nm::pm4::IbLimits limits{};
@@ -16288,6 +16347,7 @@ int main(int argc, char **argv) {
     test_phase3_layer1_sysmem_3d_and_negatives(rd_3d);
     test_layer15_a740_bindless_descriptors();
     test_a829_compute_pipeline_registers();
+    test_a829_compute_dispatch_packets();
     test_a829_a8xx_descriptors();
     test_phase3_layer2_gmem_binning_and_resolve(rd_gmem);
     test_214_audit_regressions();
