@@ -207,6 +207,44 @@ NmEmitStatus nm_a740_pack_null_texture_descriptor(uint32_t out_dwords[16]);
 NmEmitStatus nm_a740_pack_sampler_descriptor(const NmA740SamplerDescParams *params,
                                              uint32_t out_dwords[16]);
 
+/* ============================================================================================
+ * Adreno 829 (A8XX, Gen8.9, chip id 0x44030a20) 64-byte descriptor packers.
+ *
+ * The A8XX texture/sampler descriptor bit layout is NOT the A6XX/A7XX layout: the base address
+ * moved to dword 0/1, FMT/SWAP/SWIZ moved to dword 3 with a new swizzle encoding
+ * (A8XX_SWIZ_*), TILE_MODE/FLAG/TILE_ALL/SRGB moved to dword 4, the row pitch is stored in
+ * bits in dword 6 (TEX_LINE_OFFSET = pitch * 8) with MIPLVLS at [31:28], ARRAY_SLICE_OFFSET is
+ * dword 7, UBWC flag fields live in dwords 4/5/8, and the sampler dwords were re-laid out.
+ * Bitfields come from pinned Mesa 85fda3b36405 `a8xx_descriptors.xml` (generated
+ * `a8xx_descriptors.xml.h`) and `fd6_view.cc` / `fdl6_buffer_view_init` / `tu_sampler.cc`
+ * A8XX branches. The same NmA740*Params / NmA740*Layout inputs are used.
+ * ============================================================================================ */
+NmEmitStatus nm_a829_pack_texture_descriptor(const NmA740TextureDescParams *params,
+                                             uint32_t out_dwords[16]);
+NmEmitStatus nm_a829_pack_texture_descriptor_ex(const NmA740TextureDescParams *params,
+                                                const uint8_t swizzle_rgba[4],
+                                                float min_lod_clamp,
+                                                uint32_t out_dwords[16]);
+NmEmitStatus nm_a829_pack_null_texture_descriptor(uint32_t out_dwords[16]);
+NmEmitStatus nm_a829_pack_sampler_descriptor(const NmA740SamplerDescParams *params,
+                                             uint32_t out_dwords[16]);
+
+/* Chip-aware dispatchers: A829 selects the A8XX packers above, every other chip id keeps the
+ * A740/A750 packers unchanged. */
+NmEmitStatus nm_pack_texture_descriptor_for_chip(uint32_t chip_id,
+                                                 const NmA740TextureDescParams *params,
+                                                 uint32_t out_dwords[16]);
+NmEmitStatus nm_pack_texture_descriptor_ex_for_chip(uint32_t chip_id,
+                                                    const NmA740TextureDescParams *params,
+                                                    const uint8_t swizzle_rgba[4],
+                                                    float min_lod_clamp,
+                                                    uint32_t out_dwords[16]);
+NmEmitStatus nm_pack_null_texture_descriptor_for_chip(uint32_t chip_id,
+                                                      uint32_t out_dwords[16]);
+NmEmitStatus nm_pack_sampler_descriptor_for_chip(uint32_t chip_id,
+                                                 const NmA740SamplerDescParams *params,
+                                                 uint32_t out_dwords[16]);
+
 #ifdef __cplusplus
 }
 #endif
