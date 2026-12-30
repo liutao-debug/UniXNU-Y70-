@@ -72,8 +72,72 @@ static void reset(void)
 }
 static int attach(NativeAdrenoRing &r)
 {return r.attach(&io,&cache,ring,sizeof(ring),0x100000,fence,sizeof(fence),0x108000);}
+static IOReturn attach829(NativeAdrenoA829SmokeRing &r,const NativeAdrenoRingIo *ops=&io)
+{
+    return r.attach(0x44030a20u,ops,&cache,ring,sizeof(ring),0x80000000,fence,0x181008000ull);
+}
+static void test_a829()
+{
+    reset();NativeAdrenoA829SmokeRing r;
+    CHECK(r.attach(0,&io,&cache,ring,sizeof(ring),0x80000000,fence,0x181008000ull)==kIOReturnUnsupported);
+    CHECK(r.attach(0x44030a20u,&io,&cache,ring,sizeof(ring),0x80000000,fence,0x80001000)==kIOReturnBadArgument);
+    peer.regs[0x0807]=1;
+    CHECK(attach829(r)==kIOReturnNotReady && peer.publish==0 && peer.writes.empty());
+    peer.regs[0x0807]=0;
+    CHECK(attach829(r)==kIOReturnSuccess && fence[1]==0 && peer.writes.empty());
+    CHECK(r.poll(0)==NativeAdrenoRingFenceArgument);
+    peer.log_order=true;
+    uint32_t ticket=0;
+    CHECK(r.submit(&ticket)==kIOReturnSuccess && ticket==1);
+    CHECK(peer.order.size()==3 && !std::strcmp(peer.order[0],"publish") &&
+        !std::strcmp(peer.order[1],"barrier") && !std::strcmp(peer.order[2],"write"));
+    CHECK(peer.writes.size()==1 && peer.writes[0].first==0x0807 && peer.writes[0].second==6);
+    CHECK(ring[0]==0x70268000u && ring[1]==0x70460004u && ring[2]==0x08000031u);
+    CHECK(ring[3]==0x81008004u && ring[4]==1 && ring[5]==1 && ring[6]==0xdeadbeef);
+    peer.regs[0x0806]=6;
+    CHECK(r.poll(1)==NativeAdrenoRingFenceTimeout && r.detach()==kIOReturnBusy);
+    CHECK(r.poll(2)==NativeAdrenoRingFenceArgument && r.submit(&ticket)==kIOReturnBusy && ticket==0);
+    fence[1]=ring[5]; // software CP consumes the encoded fence payload
+    CHECK(r.poll(1)==NativeAdrenoRingFenceComplete);
+    for(uint32_t seq=2;seq<=1367;++seq) {
+        const uint32_t start=peer.regs[0x0806],mask=8191;
+        CHECK(r.submit(&ticket)==kIOReturnSuccess && ticket==seq);
+        CHECK(ring[start]==0x70268000u && ring[(start+1)&mask]==0x70460004u);
+        CHECK(ring[(start+5)&mask]==seq && r.poll(seq)==NativeAdrenoRingFenceTimeout);
+        fence[1]=ring[(start+5)&mask];
+        peer.regs[0x0806]=peer.regs[0x0807];
+        CHECK(r.poll(seq)==NativeAdrenoRingFenceComplete);
+    }
+    CHECK(peer.regs[0x0807]==10 && r.detach()==kIOReturnSuccess);
+    for(unsigned mode=0;mode<7;++mode) {
+        reset();NativeAdrenoA829SmokeRing bad;
+        NativeAdrenoRingIo fenced=io;
+        if(mode==6) {
+            dropped=1;flagged=false;
+            fenced.fence_status=fence_status;fenced.fence_cookie=&peer;
+        }
+        CHECK(attach829(bad,&fenced)==kIOReturnSuccess);
+        if(mode==0)peer.fail_publish=2;
+        if(mode==1)peer.fail_barrier=2;
+        if(mode==2)peer.fail_write=1;
+        if(mode==3)peer.fail_read=3;
+        if(mode<4 || mode==6) {
+            CHECK(bad.submit(&ticket)==kIOReturnIOError && ticket==0);
+            CHECK(peer.writes.size()==(mode==6?1u:0u));
+        } else {
+            CHECK(bad.submit(&ticket)==kIOReturnSuccess && ticket==1);
+            if(mode==4)peer.fail_acquire=1;
+            if(mode==5)fence[1]=2;
+        }
+        CHECK(bad.poll(1)==NativeAdrenoRingFencePoisoned && bad.detach()==kIOReturnBusy);
+        CHECK(bad.submit(&ticket)==kIOReturnNotReady && ticket==0);
+    }
+    dropped=0;flagged=false;
+    std::puts("PASS A829: fixed PM4, publish order, deferred writeback, wraparound and seven poison cases");
+}
 int main()
 {
+    test_a829();
     /* Exact register programming and one complete submission. */
     {
         reset();NativeAdrenoRing r;

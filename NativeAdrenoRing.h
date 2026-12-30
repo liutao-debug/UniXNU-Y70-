@@ -230,4 +230,34 @@ public:
     uint32_t readPointer() const {return rptr_shadow_;}
     uint32_t writePointer() const {return next_;}
 };
+/* A829 primary-ring diagnostic, not a user submission queue. The caller must
+ * serialize calls and supply an exclusively owned, already initialized CP
+ * running the mapped ring from index zero, with no preemption, no other work,
+ * and stable GPU power. This class does not program CP/GMU/SMMU or enable IRQs.
+ * Both CPU mappings must be separate, kernel-owned and GPU-visible. Fence +4
+ * is reserved for the timestamp. Attachment and submission do not imply GPU
+ * execution. Tickets only apply to the current attachment. After poison,
+ * keep both mappings until verified hardware reset. */
+class NativeAdrenoA829SmokeRing final {
+    NativeAdrenoRingIo io_{};
+    NativeAdrenoRingCache cache_{};
+    volatile uint32_t *ring_=nullptr,*fence_=nullptr;
+    size_t ring_bytes_=0;
+    uint64_t fence_iova_=0;
+    uint32_t next_=0,issued_=0,completed_=0;
+    bool poisoned_=false;
+    IOReturn poison();
+public:
+    NativeAdrenoA829SmokeRing()=default;
+    NativeAdrenoA829SmokeRing(const NativeAdrenoA829SmokeRing &)=delete;
+    NativeAdrenoA829SmokeRing &operator=(const NativeAdrenoA829SmokeRing &)=delete;
+    IOReturn attach(uint32_t chip,const NativeAdrenoRingIo *,const NativeAdrenoRingCache *,
+        void *ring,size_t ring_bytes,uint64_t ring_iova,void *fence,uint64_t fence_iova);
+    /* Fixed CP_WAIT_FOR_IDLE + CP_EVENT_WRITE7; no caller-supplied commands. */
+    IOReturn submit(uint32_t *issued);
+    /* One poll. Timeout means pending, not reusable; call again to observe. */
+    NativeAdrenoRingFence poll(uint32_t ticket);
+    /* Even after successful detach, the caller must quiesce CP before unmap. */
+    IOReturn detach();
+};
 #endif

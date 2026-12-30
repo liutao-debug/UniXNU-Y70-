@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoRing.h"
+#include "NativeAdrenoA829HwInit.h"
 #include "AdrenoPM4.h"
 #include "NativeAdrenoPreempt.h"
 #include <IOKit/IOLib.h>
@@ -755,4 +756,94 @@ NativeAdrenoRingFence NativeAdrenoRing::wait(uint32_t fence,const NativeAdrenoRi
         if(clock->now_us(clock->cookie)-start>=timeout_us)return NativeAdrenoRingFenceTimeout;
         if(clock->idle && clock->idle(clock->cookie))return NativeAdrenoRingFenceTimeout;
     }
+}
+
+/* Mesa 85fda3b: a6xx.xml exposes the primary CP_RB_RPTR/WPTR on A8XX;
+ * adreno_pm4.xml defines A7XX+ CACHE_CLEAN and EVENT_WRITE7. This is a
+ * polling diagnostic; deliberately omit IRQ and all A7XX scratch/framing. */
+namespace {
+constexpr uint32_t A829Rptr=0x0806,A829Wptr=0x0807;
+constexpr uint32_t A829WaitForIdle=0x26,A829EventWrite=0x46;
+constexpr uint32_t A829FenceEvent=0x31u|(1u<<27); // user 32-bit data to RAM
+constexpr size_t A829FenceBytes=4096,A829FenceSlot=1;
+constexpr uint64_t A829VaStart=0x80000000ull,A829VaEnd=1ull<<39;
+bool a829Range(uint64_t va,size_t bytes)
+{
+    return va>=A829VaStart && va<A829VaEnd && bytes<=A829VaEnd-va;
+}
+}
+IOReturn NativeAdrenoA829SmokeRing::poison()
+{
+    poisoned_=true;
+    return kIOReturnIOError;
+}
+IOReturn NativeAdrenoA829SmokeRing::attach(uint32_t chip,const NativeAdrenoRingIo *io,
+    const NativeAdrenoRingCache *cache,void *ring,size_t bytes,uint64_t va,void *fence,uint64_t fva)
+{
+    if(poisoned_)return kIOReturnNotReady;
+    if(ring_)return kIOReturnBusy;
+    if(chip!=NATIVE_ADRENO_A829_CHIP_ID)return kIOReturnUnsupported;
+    if(!io || !io->read32 || !io->write32 || !io->barrier || !cache || !cache->publish || !cache->acquire ||
+        !ring || !fence || bytes<8192 || bytes>1048576 || (bytes&(bytes-1)) ||
+        (va&(bytes-1)) || (fva&(A829FenceBytes-1)) || !a829Range(va,bytes) || !a829Range(fva,A829FenceBytes) ||
+        (va<fva+A829FenceBytes && fva<va+bytes))return kIOReturnBadArgument;
+    const uintptr_t r=(uintptr_t)ring,f=(uintptr_t)fence;
+    if((r&3) || (f&3) || r>UINTPTR_MAX-bytes || f>UINTPTR_MAX-A829FenceBytes ||
+        (r<f+A829FenceBytes && f<r+bytes))return kIOReturnBadArgument;
+    uint32_t rp=0,wp=0;
+    if(io->read32(io->cookie,A829Rptr,&rp) || io->read32(io->cookie,A829Wptr,&wp))return kIOReturnIOError;
+    if(rp || wp)return kIOReturnNotReady;
+    io_=*io;cache_=*cache;ring_=(volatile uint32_t *)ring;fence_=(volatile uint32_t *)fence;
+    ring_bytes_=bytes;fence_iova_=fva;next_=issued_=completed_=0;
+    for(size_t i=0;i<A829FenceBytes/4;++i)fence_[i]=0;
+    if(cache_.publish(cache_.cookie,fence_,A829FenceBytes) || io_.barrier(io_.cookie))return poison();
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoA829SmokeRing::submit(uint32_t *ticket)
+{
+    if(!ticket)return kIOReturnBadArgument;
+    *ticket=0;
+    if(!ring_ || poisoned_)return kIOReturnNotReady;
+    if(issued_!=completed_)return kIOReturnBusy;
+    if(issued_==UINT32_MAX)return kIOReturnNoResources;
+    const uint32_t mask=(uint32_t)(ring_bytes_/4)-1;
+    uint32_t rptr=0;
+    if(io_.read32(io_.cookie,A829Rptr,&rptr) || rptr>mask)return poison();
+    if(rptr!=next_)return kIOReturnBusy;
+    const uint32_t seq=issued_+1;
+    const uint64_t addr=fence_iova_+4*A829FenceSlot;
+    uint32_t words[]={0,0,A829FenceEvent,(uint32_t)addr,(uint32_t)(addr>>32),seq};
+    if(AdrenoPM4Type7(A829WaitForIdle,0,&words[0])!=AdrenoPM4Success ||
+        AdrenoPM4Type7(A829EventWrite,4,&words[1])!=AdrenoPM4Success)return poison();
+    uint32_t end=next_;
+    for(uint32_t word:words) {ring_[end]=word;end=(end+1)&mask;}
+    if(cache_.publish(cache_.cookie,ring_,ring_bytes_) || io_.barrier(io_.cookie) ||
+        io_.write32(io_.cookie,A829Wptr,end))return poison();
+    if(io_.fence_status) {
+        uint32_t status=0;
+        if(io_.barrier(io_.cookie) || io_.fence_status(io_.fence_cookie,0,&status) || (status&1u))return poison();
+    }
+    next_=end;issued_=seq;*ticket=seq;
+    return kIOReturnSuccess;
+}
+NativeAdrenoRingFence NativeAdrenoA829SmokeRing::poll(uint32_t ticket)
+{
+    if(!ring_ || poisoned_)return NativeAdrenoRingFencePoisoned;
+    if(!ticket || ticket>issued_)return NativeAdrenoRingFenceArgument;
+    if(ticket<=completed_)return NativeAdrenoRingFenceComplete;
+    if(cache_.acquire(cache_.cookie,fence_,A829FenceBytes)) {
+        poison();return NativeAdrenoRingFencePoisoned;
+    }
+    const uint32_t seen=fence_[A829FenceSlot];
+    if(seen>issued_ || seen<completed_) {poison();return NativeAdrenoRingFencePoisoned;}
+    if(seen!=ticket)return NativeAdrenoRingFenceTimeout;
+    completed_=seen;
+    return NativeAdrenoRingFenceComplete;
+}
+IOReturn NativeAdrenoA829SmokeRing::detach()
+{
+    if(poisoned_ || issued_!=completed_)return kIOReturnBusy;
+    if(!ring_)return kIOReturnNotReady;
+    ring_=nullptr;fence_=nullptr;
+    return kIOReturnSuccess;
 }
