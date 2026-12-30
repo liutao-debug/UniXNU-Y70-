@@ -2347,6 +2347,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
     //    CCU_INVALIDATE_DEPTH + CCU_INVALIDATE_COLOR, so skip those 4 redundant packets + first
     //    WFI while keeping LRZ_CACHE_INVALIDATE + SP_UPDATE_CNTL + single WFI!
     const bool fast_prologue =
+        chip_id() != NM_ADRENO829_CHIP_ID &&
         !present_only_ && !fast_sync_disabled() && !fast_static_init_disabled() &&
         (batch_.segments.size() == 1u);
     NmEmitStatus st = NM_EMIT_OK;
@@ -2406,9 +2407,61 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
         barrier_wfi_done_ = true;
     }
 
+    const bool a750 = is_a750();
+    if (chip_id() == NM_ADRENO829_CHIP_ID) {
+        // Mesa 85fda3b36405 a8xx_base_raw_magic_regs / tu6_init_static_regs.
+        // Gen8 non-context ECO and CCU setup is owned by the kernel driver.
+        const uint32_t foveat_zeros[6] = {};
+        st = emit_pkt4(GRAS_BIN_FOVEAT_XY_FDM_OFFSET(A8XX, 0).reg, foveat_zeros, 6);
+        if (st != NM_EMIT_OK) return st;
+        const uint32_t rb_zeros[7] = {};
+        st = emit_pkt4(REG_A6XX_RB_UNKNOWN_8818, rb_zeros, 7);
+        if (st != NM_EMIT_OK) return st;
+        const struct fd_reg_pair gen8_static[] = {
+            RB_LRZ_CNTL2(A8XX, .dword = 0u),
+            {.reg = REG_A8XX_RB_RESOLVE_CNTL_5, .value = 1u},
+            SP_UNKNOWN_AB01(A8XX, .dword = 0u),
+            SP_HLSQ_MODE_CNTL(A8XX, .dword = 0u),
+            {.reg = REG_A8XX_SP_UNKNOWN_AB23, .value = 0u},
+            A6XX_TPL1_PS_ROTATION_CNTL(.dword = 4u),
+            A6XX_TPL1_PS_SWIZZLE_CNTL(.dword = 0u),
+            {.reg = REG_A8XX_PC_UNKNOWN_980B, .value = 0x00800280u},
+            PC_MODE_CNTL(A8XX, .dword = 0x00003f00u),
+            GRAS_LRZ_QUALITY_LOOKUP_TABLE_REG(A8XX, 0, .dword = 0x09510840u),
+            GRAS_LRZ_QUALITY_LOOKUP_TABLE_REG(A8XX, 1, .dword = 0x00000a62u),
+            A6XX_SP_PERFCTR_SHADER_MASK(.dword = 0x3fu),
+            SP_GFX_USIZE(A8XX, .dword = 0u),
+            A6XX_TPL1_PS_ROTATION_CNTL(.dword = 0u),
+            A6XX_SP_UNKNOWN_A9A8(.dword = 0u),
+            A6XX_SP_MODE_CNTL(.constant_demotion_enable = true, .isammode = ISAMMODE_GL),
+            A6XX_VFD_MODE_CNTL(.vertex = true, .instance = true),
+            A6XX_RB_MODE_CNTL(.dword = 0x10u),
+            GRAS_MODE_CNTL(A8XX, .dword = 2u),
+            VPC_REPLACE_MODE_CNTL(A8XX, .dword = 0u),
+            VPC_ROTATION_CNTL(A8XX, .dword = 0u),
+            VPC_SO_OVERRIDE(A8XX, .disable = true),
+            GRAS_SC_SCREEN_SCISSOR_CNTL(A8XX, .dword = 0u),
+            TPL1_MODE_CNTL(A8XX, .isammode = ISAMMODE_GL,
+                           .texcoordroundmode = COORD_TRUNCATE,
+                           .nearestmipsnap = CLAMP_ROUND_TRUNCATE,
+                           .destdatatypeoverride = true, .clamp_disable = true),
+            SP_REG_PROG_ID_3(A8XX, .dword = 0xfcu),
+            A6XX_VFD_RENDER_MODE(.dword = 0u),
+            A6XX_RB_ALPHA_TEST_CNTL(.dword = 0u),
+            SP_ALPHA_TEST_CNTL(A8XX, .dword = 0u),
+            PC_HS_BUFFER_SIZE(A8XX, .dword = 0x40000u),
+            PC_TF_BUFFER_SIZE(A8XX, .dword = 0x4040u),
+            A6XX_SP_PS_CNTL_0(.dword = 0u),
+            SP_VS_CONST_CONFIG(A8XX, .constlen = 8u, .enabled = true),
+        };
+        for (const auto &reg : gen8_static) {
+            st = emit_reg32(reg);
+            if (st != NM_EMIT_OK) return st;
+        }
+    }
+    if (chip_id() != NM_ADRENO829_CHIP_ID) {
     // 2. Adreno 740 (0x43050a01) / Adreno 750 (0x43051401) static non-context & magic registers
     //    via PKT4 IMMEDIATELY after WFI (Mesa freedreno_devices.py FD740 / FD750 raw_magic_regs).
-    const bool a750 = is_a750();
     static const uint32_t sA750UcheWays = []() -> uint32_t {
         const char *e = getenv("NM_A750_UCHE_CACHE_WAYS");
         if (!e || !e[0]) return 0x00800000u; // Stock OPD2404 KGSL gen7_9_1 (1u << 23)
@@ -2577,6 +2630,8 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
     for (uint32_t i = 0; i < 32u; ++i) {
         st = emit_reg32(A6XX_VFD_VERTEX_BUFFER_SIZE(i, .dword = 0u));
         if (st != NM_EMIT_OK) return st;
+    }
+
     }
 
     // 4. Disable stale CP draw state groups + reset IB2 skip + visibility override

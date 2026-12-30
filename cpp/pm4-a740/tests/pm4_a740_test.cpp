@@ -16108,6 +16108,26 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
     std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
 }
 
+void test_a829_static_submit_registers() {
+    nm::pm4::IbLimits limits{};
+    limits.chip_id = NM_ADRENO829_CHIP_ID;
+    nm::pm4::IbWriter writer(limits);
+    assert(writer.ensure_budget(64u, 0u, 0u, NM_IB_SEG_CONTAINS_COMPUTE) == NM_EMIT_OK);
+    nm::pm4::SegmentedBatch batch{};
+    assert(writer.finish(batch) == NM_EMIT_OK);
+    auto check = [&](uint32_t reg, uint32_t expected) {
+        uint32_t actual = 0;
+        assert(::last_reg_value(batch.words, reg, &actual) && actual == expected);
+    };
+    check(REG_A8XX_PC_MODE_CNTL, 0x3f00u);
+    check(REG_A8XX_PC_UNKNOWN_980B, 0x00800280u);
+    check(REG_A8XX_RB_RESOLVE_CNTL_5, 1u);
+    check(0xab1fu, 0x3fu);
+    uint32_t unused = 0;
+    assert(!::last_reg_value(batch.words, REG_A6XX_SP_NC_MODE_CNTL_2, &unused));
+    assert(!::last_reg_value(batch.words, REG_A7XX_UCHE_UNKNOWN_0E10, &unused));
+}
+
 void test_a829_graphics_bindless_restore() {
     for (const bool a829 : {false, true}) {
         nm::pm4::IbLimits limits{};
@@ -16380,6 +16400,7 @@ int main(int argc, char **argv) {
     test_a829_compute_pipeline_registers();
     test_a829_compute_dispatch_packets();
     test_a829_graphics_bindless_restore();
+    test_a829_static_submit_registers();
     test_a829_a8xx_descriptors();
     test_phase3_layer2_gmem_binning_and_resolve(rd_gmem);
     test_214_audit_regressions();
