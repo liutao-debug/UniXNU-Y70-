@@ -11242,7 +11242,7 @@ nmv2_ios_root_unlocked:
         // null texture descriptor (FMT6_8_8_8_8_UNORM + A6XX_TEX_BUFFER + SWIZ_ZERO x4,
         // WIDTH=0/HEIGHT=0/BASE=0) so unbound/nil/retired slots never feed FMT6_NONE into TPL1.
         uint32_t nullTex[16]{};
-        (void)nm_a740_pack_null_texture_descriptor(nullTex);
+        (void)nm_pack_null_texture_descriptor_for_chip(_devInfo.chip_id, nullTex);
         uint8_t *texBase = (uint8_t *)_tier2TexHeap.cpu_ptr;
         for (uint32_t s = 0u; s < kTier2MaxTexSlots; ++s) {
             memcpy(texBase + (uint64_t)s * 64ULL, nullTex, 64u);
@@ -11262,7 +11262,7 @@ nmv2_ios_root_unlocked:
         // descriptor (NEAREST, CLAMP_TO_EDGE, FASTBORDERCOLOREN 0_0_0_0).
         uint32_t nullSmp[16]{};
         const NmA740SamplerDescParams nullSmpParams{};
-        (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
+        (void)nm_pack_sampler_descriptor_for_chip(_devInfo.chip_id, &nullSmpParams, nullSmp);
         uint8_t *smpBase = (uint8_t *)_tier2SmpHeap.cpu_ptr;
         for (uint32_t s = 0u; s < kTier2MaxSmpSlots; ++s) {
             memcpy(smpBase + (uint64_t)s * 64ULL, nullSmp, 64u);
@@ -11296,7 +11296,7 @@ nmv2_ios_root_unlocked:
     BOOL texZeroed = NO;
     uint32_t nullTex[16]{};
     if (!_tier2TexRetireQueue.empty()) {
-        (void)nm_a740_pack_null_texture_descriptor(nullTex);
+        (void)nm_pack_null_texture_descriptor_for_chip(_devInfo.chip_id, nullTex);
     }
     while (!_tier2TexRetireQueue.empty() && _tier2TexRetireQueue.front().first <= completed) {
         const uint32_t s = _tier2TexRetireQueue.front().second;
@@ -11315,7 +11315,7 @@ nmv2_ios_root_unlocked:
     uint32_t nullSmp[16]{};
     if (!_tier2SmpRetireQueue.empty()) {
         const NmA740SamplerDescParams nullSmpParams{};
-        (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
+        (void)nm_pack_sampler_descriptor_for_chip(_devInfo.chip_id, &nullSmpParams, nullSmp);
     }
     while (!_tier2SmpRetireQueue.empty() && _tier2SmpRetireQueue.front().first <= completed) {
         const uint32_t s = _tier2SmpRetireQueue.front().second;
@@ -11372,7 +11372,7 @@ nmv2_ios_root_unlocked:
                 _tier2TexRetireQueue.push_back({submitted, slot});
             } else {
                 uint32_t nullTex[16]{};
-                (void)nm_a740_pack_null_texture_descriptor(nullTex);
+                (void)nm_pack_null_texture_descriptor_for_chip(_devInfo.chip_id, nullTex);
                 memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullTex, 64u);
                 nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
                                                 _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
@@ -11426,7 +11426,7 @@ nmv2_ios_root_unlocked:
             } else {
                 uint32_t nullSmp[16]{};
                 const NmA740SamplerDescParams nullSmpParams{};
-                (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
+                (void)nm_pack_sampler_descriptor_for_chip(_devInfo.chip_id, &nullSmpParams, nullSmp);
                 memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullSmp, 64u);
                 nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
                                                 _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
@@ -13557,7 +13557,7 @@ static id<MTLSamplerState> nm_v2_sampler_with_lod(id<MTLSamplerState> sampler, f
     sp.lod_max_clamp = lodMax;
     sp.lod_bias = bias;
     NMV2SamplerState *o = [[NMV2SamplerState alloc] init];
-    if (nm_a740_pack_sampler_descriptor(&sp, o->_a740Descriptor) != NM_EMIT_OK) return sampler;
+    if (nm_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(nm_v2_state(src->_device)), &sp, o->_a740Descriptor) != NM_EMIT_OK) return sampler;
     o->_device = src->_device;
     o->_params = sp;
     o->_hasParams = YES;
@@ -19757,7 +19757,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
         // Pack into a local buffer: encoders on different threads can pack the same texture at once, and
         // must never write the shared cache while another thread copies it or swaps backing.
         uint32_t localDesc[16];
-        if (nm_a740_pack_texture_descriptor_ex(&p, swiz, minLod, localDesc) != NM_EMIT_OK) {
+        if (nm_pack_texture_descriptor_ex_for_chip(nm_v2_device_chip_id(_device, _backendBox), &p, swiz, minLod, localDesc) != NM_EMIT_OK) {
             return NO;
         }
         BOOL coherent = NO;
@@ -19882,7 +19882,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
     }
     if (!layoutValid) return NO;
     uint32_t localDesc[16]{};
-    if (nm_a740_pack_texture_descriptor_ex(&p, swiz, 0.0f, localDesc) != NM_EMIT_OK) {
+    if (nm_pack_texture_descriptor_ex_for_chip(nm_v2_device_chip_id(_device, _backendBox), &p, swiz, 0.0f, localDesc) != NM_EMIT_OK) {
         return NO;
     }
     BOOL coherent = NO;
@@ -23548,7 +23548,7 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
             sp.lod_max_clamp = is.lod_max;
             NMV2InlineSamplerSlot &outSlot = fn->_inlineSamplers[fn->_inlineSamplerCount];
             outSlot.slot = is.desc_slot;
-            if (nm_a740_pack_sampler_descriptor(&sp, outSlot.dwords) == NM_EMIT_OK) {
+            if (nm_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(st), &sp, outSlot.dwords) == NM_EMIT_OK) {
                 fn->_inlineSamplerCount += 1;
             }
         }
@@ -31090,7 +31090,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
                            (const uint8_t *)tpSt->_tier2TexHeap.cpu_ptr + (uint64_t)texSlot * 64ULL,
                            NM_A740_BINDLESS_DESC_BYTES);
                 } else {
-                    (void)nm_a740_pack_null_texture_descriptor(dstDesc);
+                    (void)nm_pack_null_texture_descriptor_for_chip(nm_v2_state_chip_id(tpSt), dstDesc);
                 }
                 continue;
             }
@@ -31103,7 +31103,7 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
                            NM_A740_BINDLESS_DESC_BYTES);
                 } else {
                     const NmA740SamplerDescParams nullSmpParams{};
-                    (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, dstDesc);
+                    (void)nm_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(tpSt), &nullSmpParams, dstDesc);
                 }
                 continue;
             }
@@ -53320,7 +53320,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
         sp.lod_max_clamp = descriptor.lodMaxClamp;
         s->_label = [descriptor.label copy];
     }
-    if (nm_a740_pack_sampler_descriptor(&sp, s->_a740Descriptor) != NM_EMIT_OK) {
+    if (nm_pack_sampler_descriptor_for_chip(nm_v2_state_chip_id(nm_v2_state(self)), &sp, s->_a740Descriptor) != NM_EMIT_OK) {
         return nil;
     }
     s->_params = sp;
