@@ -16108,6 +16108,37 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
     std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
 }
 
+void test_a829_graphics_bindless_restore() {
+    for (const bool a829 : {false, true}) {
+        nm::pm4::IbLimits limits{};
+        limits.chip_id = a829 ? NM_ADRENO829_CHIP_ID : NM_ADRENO740_CHIP_ID;
+        limits.max_dwords_per_ib = 768u;
+        nm::pm4::IbWriter writer(limits);
+        constexpr uint64_t va = 0x120004000ull;
+        const NmResourceToken token{901u, 1u, NM_RES_DESCRIPTOR_POOL, 0u};
+        assert(writer.ensure_budget(64u, 1u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
+        assert(writer.add_bo_ref(token) == NM_EMIT_OK);
+        assert(nm::pm4::emit_graphics_bindless(writer, 2u, va, false) == NM_EMIT_OK);
+        assert(nm::pm4::emit_graphics_bindless_update(writer) == NM_EMIT_OK);
+        writer.set_graphics_bindless(2u, va, token);
+        assert(writer.prepare_segment_for_pass(740u, 1u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
+        nm::pm4::SegmentedBatch batch{};
+        assert(writer.finish(batch) == NM_EMIT_OK);
+        assert(batch.segments.size() == 2u);
+        assert((batch.segments[1].flags & NM_IB_SEG_REQUIRES_STATE_RESTORE) != 0u);
+        for (const auto &seg : batch.segments) {
+            const std::vector<uint32_t> words(batch.words.begin() + seg.word_offset,
+                                              batch.words.begin() + seg.word_offset + seg.word_count);
+            uint32_t lo = 0, hi = 0, update = 0;
+            assert(::last_reg_value(words, 0xab0eu, &lo));
+            assert(::last_reg_value(words, 0xab0fu, &hi));
+            assert((static_cast<uint64_t>(hi) << 32u | lo) == (va | BINDLESS_DESCRIPTOR_64B));
+            assert(::last_reg_value(words, 0xab1fu, &update));
+            assert(update == (a829 ? 0u : (0xffu << 17u)));
+        }
+    }
+}
+
 void test_a829_compute_dispatch_packets() {
     constexpr uint64_t gen = 1, shader = 0x0100123400ull, pool = 0x0200432100ull;
     std::vector<NmResourceDescriptor> resources = {
@@ -16348,6 +16379,7 @@ int main(int argc, char **argv) {
     test_layer15_a740_bindless_descriptors();
     test_a829_compute_pipeline_registers();
     test_a829_compute_dispatch_packets();
+    test_a829_graphics_bindless_restore();
     test_a829_a8xx_descriptors();
     test_phase3_layer2_gmem_binning_and_resolve(rd_gmem);
     test_214_audit_regressions();

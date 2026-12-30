@@ -2557,11 +2557,11 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
     const auto sp_mode = A6XX_SP_MODE_CNTL(.constant_demotion_enable = true, .isammode = ISAMMODE_GL);
     // Match Mesa Turnip tu_pipeline.cc:1370 (0x0000009f): NEVER set gfx_bindless=0xff inside
     // pipeline CRB (bindless invalidation uses standalone PKT4 when SP_GFX_BINDLESS_BASE changes).
-    const auto sp_upd = SP_UPDATE_CNTL(
-        A7XX,
-        .vs_state = true, .hs_state = true, .ds_state = true, .gs_state = true,
-        .fs_state = !binning_only, .gfx_uav = true,
-    );
+    const auto sp_upd = writer.chip_id() == NM_ADRENO829_CHIP_ID
+        ? SP_UPDATE_CNTL(A8XX, .vs_state = true, .hs_state = true, .ds_state = true,
+                        .gs_state = true, .fs_state = !binning_only)
+        : SP_UPDATE_CNTL(A7XX, .vs_state = true, .hs_state = true, .ds_state = true,
+                        .gs_state = true, .fs_state = !binning_only, .gfx_uav = true);
 
     // ---- Vertex Shader (SP_VS_*) ----
     const auto vs_cntl0 = A6XX_SP_VS_CNTL_0(
@@ -2623,8 +2623,9 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
         .defer_wave_alloc_dis = true,
         .evict_buf_mode = 1,
     );
-    const auto ps_wave = SP_PS_WAVE_CNTL(
-        A7XX, .threadsize = ps_ts, .varyings = enable_varyings);
+    const auto ps_wave = writer.chip_id() == NM_ADRENO829_CHIP_ID
+        ? SP_PS_WAVE_CNTL(A8XX, .varyings = enable_varyings)
+        : SP_PS_WAVE_CNTL(A7XX, .threadsize = ps_ts, .varyings = enable_varyings);
     const uint32_t fb_fetch_mask = (pl.fs_flags >> 8u) & 0xFFu;
     uint32_t ps_ntex = 0u;
     if (fb_fetch_mask != 0u) {
@@ -3367,11 +3368,11 @@ NmEmitStatus emit_render_pipeline_state_binning_impl(
 
     const auto sp_mode = A6XX_SP_MODE_CNTL(.constant_demotion_enable = true, .isammode = ISAMMODE_GL);
     // Strictly disable FS state updates & FS execution inside BINNING_PASS (Mesa tu_cmd_buffer.cc:1180-1195).
-    const auto sp_upd = SP_UPDATE_CNTL(
-        A7XX,
-        .vs_state = true, .hs_state = true, .ds_state = true, .gs_state = true,
-        .fs_state = false, .gfx_uav = true,
-    );
+    const auto sp_upd = writer.chip_id() == NM_ADRENO829_CHIP_ID
+        ? SP_UPDATE_CNTL(A8XX, .vs_state = true, .hs_state = true, .ds_state = true,
+                        .gs_state = true, .fs_state = false)
+        : SP_UPDATE_CNTL(A7XX, .vs_state = true, .hs_state = true, .ds_state = true,
+                        .gs_state = true, .fs_state = false, .gfx_uav = true);
 
     const auto vs_cntl0 = A6XX_SP_VS_CNTL_0(
         .threadmode = MULTI,
@@ -4760,8 +4761,12 @@ NmEmitStatus emit_graphics_bindless(IbWriter &writer, uint32_t slot, uint64_t bi
     if (slot >= 8 || bindless_va == 0 || (bindless_va & 0x3Fu) != 0) {
         return NM_EMIT_ERR_INVALID_ALIGNMENT;
     }
-    const auto bl = __SP_GFX_BINDLESS_BASE_DESCRIPTOR<A7XX>(
-        slot, {.desc_size = BINDLESS_DESCRIPTOR_64B, .qword = bindless_va});
+    const bool a829 = writer.chip_id() == NM_ADRENO829_CHIP_ID;
+    if (a829 && (bindless_va >> 39u) != 0u) return NM_EMIT_ERR_INVALID_ARGUMENT;
+    const struct __SP_GFX_BINDLESS_BASE_DESCRIPTOR fields{
+        .desc_size = BINDLESS_DESCRIPTOR_64B, .qword = bindless_va};
+    const auto bl = a829 ? __SP_GFX_BINDLESS_BASE_DESCRIPTOR<A8XX>(slot, fields)
+                         : __SP_GFX_BINDLESS_BASE_DESCRIPTOR<A7XX>(slot, fields);
     NmEmitStatus st = writer.emit_reg64(bl, 0);
     if (st != NM_EMIT_OK) return st;
     if (!emit_update_cntl) return NM_EMIT_OK;
@@ -4769,6 +4774,10 @@ NmEmitStatus emit_graphics_bindless(IbWriter &writer, uint32_t slot, uint64_t bi
 }
 
 NmEmitStatus emit_graphics_bindless_update(IbWriter &writer, uint8_t slot_mask) {
+    // Like the compute descriptor path, the pinned A8XX builder has no bindless mask.
+    if (writer.chip_id() == NM_ADRENO829_CHIP_ID) {
+        return writer.emit_reg32(SP_UPDATE_CNTL(A8XX, .dword = 0u));
+    }
     static const bool sBindlessUpdAll = []() {
         const char *e = std::getenv("NATIVE_METAL_BINDLESS_UPD_ALL");
         return e && e[0] != '\0' && e[0] != '0';

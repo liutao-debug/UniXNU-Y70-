@@ -390,19 +390,14 @@ NmEmitStatus IbWriter::open_segment(bool is_continuation) {
                     st = add_bo_ref(gfx_bindless_tokens_[s]);
                     if (st != NM_EMIT_OK) return st;
                 }
-                const auto bl_desc = __SP_GFX_BINDLESS_BASE_DESCRIPTOR<A7XX>(
-                    s, {
-                           .desc_size = BINDLESS_DESCRIPTOR_64B,
-                           .qword = gfx_bindless_va_[s],
-                       });
-                st = emit_reg64(bl_desc, 0);
+                st = emit_graphics_bindless(*this, s, gfx_bindless_va_[s], false);
                 if (st != NM_EMIT_OK) return st;
                 restored_gfx_bl = true;
             }
         }
         if (restored_gfx_bl) {
             batch_.segments.back().flags |= NM_IB_SEG_REQUIRES_STATE_RESTORE;
-            st = emit_reg32(SP_UPDATE_CNTL(A7XX, .gfx_bindless = 0xFFu));
+            st = emit_graphics_bindless_update(*this);
             if (st != NM_EMIT_OK) return st;
         }
     }
@@ -2384,8 +2379,10 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
                             CP_THREAD_CONTROL_0_CONCURRENT_BIN_DISABLE;
         return emit_pkt7(CP_THREAD_CONTROL, &br, 1);
     }
-    st = emit_reg32(SP_UPDATE_CNTL(
-        A7XX,
+    st = emit_reg32(chip_id() == NM_ADRENO829_CHIP_ID
+        ? SP_UPDATE_CNTL(A8XX, .vs_state = true, .hs_state = true, .ds_state = true,
+                         .gs_state = true, .fs_state = true, .cs_state = true)
+        : SP_UPDATE_CNTL(A7XX,
         .vs_state = true,
         .hs_state = true,
         .ds_state = true,
