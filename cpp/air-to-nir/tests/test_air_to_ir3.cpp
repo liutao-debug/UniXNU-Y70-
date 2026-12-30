@@ -90,6 +90,37 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    // Exercise Gen8 through the actual compiler rather than the no-Mesa C ABI stub.
+    {
+        NmAirCompiler *a829 = nullptr;
+        const auto create_status = nm_air_compiler_create(NM_AIR_CHIP_ADRENO_829, &a829);
+        if (create_status != NM_AIR_OK || !a829 || !nm_air_compiler_has_mesa_backend(a829)) {
+            std::fprintf(stderr, "FAIL: A829 Mesa compiler initialization: %d\n", create_status);
+            if (a829) nm_air_compiler_destroy(a829);
+            nm_air_compiler_destroy(compiler);
+            return 1;
+        }
+        NmAirCompileRequest req{};
+        req.metallib_bytes = boundary_bytes.data();
+        req.metallib_size = boundary_bytes.size();
+        req.function_name = "indirect_fill_cs";
+        req.flags = NM_AIR_FLAG_BINDLESS | NM_AIR_FLAG_ALLOW_FP16;
+        NmAirCompiledShader shader{};
+        const auto status = nm_air_compile(a829, &req, &shader);
+        const bool ok = status == NM_AIR_OK && shader.ir3_bytes != nullptr && shader.ir3_byte_count != 0;
+        if (!ok) {
+            std::fprintf(stderr, "FAIL: A829 indirect_fill_cs: %d (%s)\n", status,
+                         shader.error_detail_utf8 ? shader.error_detail_utf8 : "no detail");
+        }
+        nm_air_shader_free(&shader);
+        nm_air_compiler_destroy(a829);
+        if (!ok) {
+            nm_air_compiler_destroy(compiler);
+            return 1;
+        }
+        std::puts("PASS: A829 AIR -> NIR -> IR3 compute smoke");
+    }
+
     // Contract 7 negative check: missing linked function MUST fail explicitly
     {
         const char *missing[] = {"external_unlinked_helper"};

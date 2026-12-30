@@ -373,7 +373,7 @@ std::string json_esc(const std::string &s) {
 int main(int argc, char **argv) {
     if (argc < 2) {
         std::fprintf(stderr,
-                     "Usage: %s <input.metallib> [--cache-dir <dir>] [--fs-desc-set-1] [--chip a740|a750|0x...]"
+                     "Usage: %s <input.metallib> [--cache-dir <dir>] [--fs-desc-set-1] [--chip a740|a750|a829|0x...]"
                      " [--fc-manifest <json>]...\n",
                      argv[0]);
         return 2;
@@ -394,6 +394,8 @@ int main(int argc, char **argv) {
                 chip_id = NM_AIR_CHIP_ADRENO_740;
             } else if (std::strcmp(c, "a750") == 0 || std::strcmp(c, "A750") == 0 || std::strcmp(c, "750") == 0) {
                 chip_id = NM_AIR_CHIP_ADRENO_750;
+            } else if (std::strcmp(c, "a829") == 0 || std::strcmp(c, "A829") == 0 || std::strcmp(c, "829") == 0) {
+                chip_id = NM_AIR_CHIP_ADRENO_829;
             } else {
                 char *endp = nullptr;
                 const unsigned long parsed = std::strtoul(c, &endp, 0);
