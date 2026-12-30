@@ -21,6 +21,7 @@
 #include "pm4_a740/descriptors_a740.h"
 #include "pm4_a740/pm4_a740_cabi.h"
 #include "pm4_a740/ubwc_a740.h"
+#include "pm4_a740/mesa_a740_regs.hpp"
 #include "../../../objc/NativeAdrenoMetalV2/NativeMetalPsoCache.hpp"
 
 // Last value written to `reg` by PKT4 or CP_CONTEXT_REG_BUNCH in a PM4 word stream.
@@ -16107,6 +16108,99 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
     std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
 }
 
+void test_a829_a8xx_descriptors() {
+    NmA740TextureDescParams p{};
+    p.gpu_va = 0x0000000100000040ULL;
+    p.width = 64; p.height = 64; p.depth_or_layers = 1;
+    p.stride_bytes = 256; p.mip_levels = 1; p.sample_count = 1;
+    p.pixel_format = NM_FMT_RGBA8_UNORM;
+    p.layout = NM_LAYOUT_LINEAR;
+    p.tex_type = NM_A740_TEX_2D;
+    uint32_t dw[16] = {};
+    assert(nm_a829_pack_texture_descriptor(&p, dw) == NM_EMIT_OK);
+    assert(dw[0] == 0x40u);
+    assert((dw[1] & 0x1FFFFu) == 1u);
+    assert(((dw[1] >> 17) & 0x7u) == A6XX_TEX_2D);
+    assert(((dw[1] >> 20) & 0xFFFu) == 1u);
+    assert((dw[2] & 0x7FFFu) == 64u && ((dw[2] >> 15) & 0x3FFFu) == 64u);
+    assert(((dw[2] >> 30) & 0x3u) == MSAA_ONE);
+    assert((dw[3] & 0xFFu) == FMT6_8_8_8_8_UNORM);
+    assert(((dw[3] >> 8) & 0x3u) == WZYX);
+    assert(((dw[3] >> 10) & 0x7u) == A8XX_SWIZ_X);
+    assert(((dw[3] >> 13) & 0x7u) == A8XX_SWIZ_Y);
+    assert(((dw[3] >> 16) & 0x7u) == A8XX_SWIZ_Z);
+    assert(((dw[3] >> 19) & 0x7u) == A8XX_SWIZ_W);
+    assert((dw[4] & 0x3u) == TILE6_LINEAR);
+    assert((dw[6] & 0xFFFFFFu) == 256u * 8u);
+    assert(((dw[6] >> 28) & 0xFu) == 0u);
+    assert((dw[7] & 0x7FFFFFu) == (16384u >> 12));
+    assert((dw[9] & 0x7FF80000u) == 0u);
+
+    uint32_t dw740[16] = {}, dw829[16] = {};
+    assert(nm_pack_texture_descriptor_for_chip(NM_ADRENO740_CHIP_ID, &p, dw740) == NM_EMIT_OK);
+    assert(nm_a740_pack_texture_descriptor(&p, dw740) == NM_EMIT_OK);
+    assert(nm_pack_texture_descriptor_for_chip(NM_ADRENO829_CHIP_ID, &p, dw829) == NM_EMIT_OK);
+    assert(std::memcmp(dw740, dw829, sizeof(dw740)) != 0);
+    assert(std::memcmp(dw829, dw, sizeof(dw)) == 0);
+
+    NmA740SamplerDescParams sp{};
+    sp.min_filter = NM_A740_FILTER_LINEAR; sp.mag_filter = NM_A740_FILTER_LINEAR;
+    sp.mip_filter = NM_A740_MIP_LINEAR; sp.max_anisotropy = 4;
+    sp.addr_s = NM_A740_ADDR_REPEAT; sp.addr_t = NM_A740_ADDR_CLAMP_TO_EDGE;
+    sp.addr_r = NM_A740_ADDR_MIRROR_REPEAT;
+    sp.compare_enable = 1; sp.compare_func = NM_COMPARE_LESS;
+    sp.border_color = NM_A740_BORDER_OPAQUE_WHITE; sp.chroma_linear = 1;
+    sp.lod_min_clamp = 0.0f; sp.lod_max_clamp = 4.0f;
+    uint32_t sdw[16] = {};
+    assert(nm_a829_pack_sampler_descriptor(&sp, sdw) == NM_EMIT_OK);
+    assert(sdw[0] & A8XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR);
+    assert(((sdw[0] >> 6) & 0x7u) == A6XX_TEX_REPEAT);
+    assert(((sdw[0] >> 29) & 0x7u) == A6XX_TEX_ANISO_4);
+    assert(((sdw[1] >> 0) & 0xFFFu) == (uint32_t)(4.0f * 256.0f));
+    assert(((sdw[1] >> 26) & 0x7u) == FUNC_LESS);
+    assert(sdw[1] & A8XX_TEX_SAMP_1_CHROMA_LINEAR);
+    assert(sdw[2] & A8XX_TEX_SAMP_2_FASTBORDERCOLOREN);
+    assert(((sdw[2] >> 1) & 0x3u) == A6XX_BORDER_COLOR_1_1_1_1);
+
+    uint32_t ndw[16] = {};
+    assert(nm_pack_null_texture_descriptor_for_chip(NM_ADRENO829_CHIP_ID, ndw) == NM_EMIT_OK);
+    assert(((ndw[1] >> 17) & 0x7u) == A6XX_TEX_BUFFER);
+    assert((ndw[3] & 0xFFu) == FMT6_8_8_8_8_UNORM);
+    assert(((ndw[3] >> 10) & 0x7u) == A8XX_SWIZ_ZERO);
+    assert((ndw[4] & 0x3u) == TILE6_LINEAR);
+
+    NmA740TextureDescParams yuv{};
+    yuv.gpu_va = 0x0000000100000000ULL;
+    yuv.plane1_gpu_va = 0x0000000100010000ULL;
+    yuv.width = 64; yuv.height = 64; yuv.depth_or_layers = 1;
+    yuv.stride_bytes = 64; yuv.plane1_stride_bytes = 64;
+    yuv.mip_levels = 1; yuv.sample_count = 1;
+    yuv.pixel_format = NM_FMT_YCBCR_420V; yuv.layout = NM_LAYOUT_LINEAR;
+    yuv.tex_type = NM_A740_TEX_2D;
+    yuv.chroma_midpoint_x = 1; yuv.chroma_midpoint_y = 1;
+    uint32_t ydw[16] = {};
+    assert(nm_a829_pack_texture_descriptor(&yuv, ydw) == NM_EMIT_OK);
+    assert((ydw[4] & 0xFFFFFFC0u) == 0x10000u);
+    assert((ydw[5] & 0x1FFFFu) == 1u);
+    assert(((ydw[7] >> 24) & 0x3u) == 1u);
+    assert(((ydw[7] >> 26) & 0x3u) == 1u);
+    assert(((ydw[9] >> 17) & 0x3FFu) == 1u);
+    yuv.layout = NM_LAYOUT_UBWC_4;
+    assert(nm_a829_pack_texture_descriptor(&yuv, ydw) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
+
+    NmA740TextureDescParams buf{};
+    buf.gpu_va = 0x0000000100000040ULL;
+    buf.width = 1024; buf.height = 1; buf.depth_or_layers = 1;
+    buf.stride_bytes = 0; buf.mip_levels = 1; buf.sample_count = 1;
+    buf.pixel_format = NM_FMT_R8_UINT; buf.layout = NM_LAYOUT_LINEAR;
+    buf.tex_type = NM_A740_TEX_BUFFER;
+    uint32_t bdw[16] = {};
+    assert(nm_a829_pack_texture_descriptor(&buf, bdw) == NM_EMIT_OK);
+    assert(bdw[0] == 0x40u && bdw[2] == 1024u);
+    assert(((bdw[1] >> 17) & 0x7u) == A6XX_TEX_BUFFER);
+    std::printf("PASS: A829 (A8XX) descriptor packing\n");
+}
+
 int main(int argc, char **argv) {
     test_standalone_scanout();
     if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
@@ -16128,6 +16222,7 @@ int main(int argc, char **argv) {
     test_179_shared_size_and_cs_config_bounds();
     test_phase3_layer1_sysmem_3d_and_negatives(rd_3d);
     test_layer15_a740_bindless_descriptors();
+    test_a829_a8xx_descriptors();
     test_phase3_layer2_gmem_binning_and_resolve(rd_gmem);
     test_214_audit_regressions();
     test_phase3_layer3_ubwc4_layout_gmem_and_transitions(rd_ubwc);
