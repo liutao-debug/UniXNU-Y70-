@@ -3070,3 +3070,20 @@ NmEmitStatus IbWriter::finish(SegmentedBatch &out) {
 }
 
 } // namespace nm::pm4
+
+#if defined(NM_A829_READBACK_HARNESS)
+// Linked only by the diagnostic harness, never by the production runtime.
+extern "C" size_t nm_harness_a829_clear(uint64_t va, uint64_t bo_bytes,
+                                      uint64_t metadata_bytes, uint32_t *out, size_t capacity) {
+    nm::pm4::IbLimits limits{};
+    limits.chip_id = NM_ADRENO829_CHIP_ID;
+    limits.emit_ib1_preamble = false;
+    nm::pm4::IbWriter writer(limits);
+    nm::pm4::SegmentedBatch batch{};
+    if (!out || writer.emit_a829_ubwc6_metadata_clear({1, 1, NM_RES_BUFFER, 0}, va,
+            bo_bytes, metadata_bytes) != NM_EMIT_OK || writer.finish(batch) != NM_EMIT_OK ||
+        batch.segments.size() != 1 || batch.words.size() > capacity) return 0;
+    std::copy(batch.words.begin(), batch.words.end(), out);
+    return batch.words.size();
+}
+#endif

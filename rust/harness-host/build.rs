@@ -31,11 +31,23 @@ fn main() {
     let cxx = env::var("CXX").unwrap_or_else(|_| "c++".to_string());
     let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
 
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("target OS");
+    let ios_sdk = (target_os == "ios").then(|| {
+        let output = Command::new("xcrun").args(["--sdk", "iphoneos", "--show-sdk-path"])
+            .output().expect("locate iPhoneOS SDK");
+        assert!(output.status.success(), "iPhoneOS SDK unavailable");
+        String::from_utf8(output.stdout).expect("SDK path is UTF-8").trim().to_owned()
+    });
     let mut objects: Vec<PathBuf> = Vec::with_capacity(sources.len());
     for src in sources {
         let src_path = pm4_dir.join("src").join(src);
         let obj_path = out_dir.join(format!("{}.o", src.trim_end_matches(".cpp")));
-        let status = Command::new(&cxx)
+        let mut command = Command::new(&cxx);
+        if let Some(sdk) = &ios_sdk {
+            command.args(["-target", "arm64-apple-ios17.0", "-isysroot", sdk]);
+        }
+        let status = command
+            .arg("-DNM_A829_READBACK_HARNESS")
             .args([
                 "-std=c++20",
                 "-O2",
@@ -73,8 +85,7 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=pm4_a740_harness");
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_else(|_| "linux".to_string());
-    if target_os == "macos" {
+    if matches!(target_os.as_str(), "macos" | "ios") {
         println!("cargo:rustc-link-lib=c++");
     } else {
         println!("cargo:rustc-link-lib=stdc++");

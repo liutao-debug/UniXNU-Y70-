@@ -27,8 +27,23 @@ fn usage() {
     );
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod a829_readback;
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if args.get(1).map(String::as_str) == Some("--a829-ubwc6-readback") {
+        if args.len() != 3 || args[2] != "--run-hardware-test" {
+            eprintln!("Usage: nm-harness --a829-ubwc6-readback --run-hardware-test");
+            std::process::exit(2);
+        }
+        if let Err(err) = a829_readback::run() {
+            eprintln!("A829 UBWC6 readback FAILED: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() < 3 {
         usage();
         std::process::exit(2);
