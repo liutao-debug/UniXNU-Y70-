@@ -2172,6 +2172,22 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         Some(tok)
     }
 
+    fn validate_allocation_layout(&self, layout: u16) -> Result<(), XnuAdrenoError> {
+        use native_metal_schema::{ImageLayout, ADRENO829_CHIP_ID};
+
+        if layout == ImageLayout::Ubwc6 as u16 {
+            return Err(XnuAdrenoError::InvalidArgument(
+                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
+            ));
+        }
+        if layout == ImageLayout::Ubwc4 as u16 && self.device_info().chip_id == ADRENO829_CHIP_ID {
+            return Err(XnuAdrenoError::InvalidArgument(
+                "A829 cannot allocate or import an A740 UBWC 4.0 surface",
+            ));
+        }
+        Ok(())
+    }
+
     /// Step 1 of unlocked owned-BO allocation (macOS Tunnel mode): validates layout/alignment and
     /// reserves an IOVA range under short `DeviceInner` lock so kernel `BO_ALLOC`/`BO_CPU_MAP`/
     /// `IOConnectMapMemory64`/UBWC flag init/`BO_MAP` execute completely outside `DeviceInner`.
@@ -2180,11 +2196,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         req: &ResourceAllocRequest,
     ) -> Result<PreparedOwnedBoAlloc, XnuAdrenoError> {
         self.last_failed_rollback_token = None;
-        if req.layout == native_metal_schema::ImageLayout::Ubwc6 as u16 {
-            return Err(XnuAdrenoError::InvalidArgument(
-                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
-            ));
-        }
+        self.validate_allocation_layout(req.layout)?;
         if req.external_handle.is_some() {
             return Err(XnuAdrenoError::InvalidArgument(
                 "prepare_owned_alloc does not accept external_handle",
@@ -2387,11 +2399,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         req: &ResourceAllocRequest,
     ) -> Result<PreparedHostImport, XnuAdrenoError> {
         self.last_failed_rollback_token = None;
-        if req.layout == native_metal_schema::ImageLayout::Ubwc6 as u16 {
-            return Err(XnuAdrenoError::InvalidArgument(
-                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
-            ));
-        }
+        self.validate_allocation_layout(req.layout)?;
         let Some(host_addr) = req.external_handle else {
             return Err(XnuAdrenoError::InvalidArgument(
                 "prepare_host_import requires external_handle",
@@ -5782,11 +5790,7 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
         req: &ResourceAllocRequest,
     ) -> Result<NmResourceDescriptor, Self::Error> {
         self.last_failed_rollback_token = None;
-        if req.layout == native_metal_schema::ImageLayout::Ubwc6 as u16 {
-            return Err(XnuAdrenoError::InvalidArgument(
-                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path",
-            ));
-        }
+        self.validate_allocation_layout(req.layout)?;
         let page_sz = u64::from(ADRENO740_PAGE_BYTES);
         let align = u64::from(req.align_bytes.max(ADRENO740_PAGE_BYTES));
         if !align.is_power_of_two() {
@@ -8809,12 +8813,30 @@ mod a829_tests {
         assert!(va >= native_metal_schema::ADRENO829_VA_START);
         assert!(va < native_metal_schema::ADRENO829_VA_START + native_metal_schema::ADRENO829_VA_SIZE);
         assert!(va < (1u64 << 39));
-        let mut compressed = req;
-        compressed.layout = ImageLayout::Ubwc6 as u16;
-        assert!(backend.prepare_owned_alloc(&compressed).is_err());
-        assert!(backend.allocate_or_import(&compressed).is_err());
-        compressed.external_handle = Some(4096);
-        assert!(backend.prepare_host_import(&compressed).is_err());
-        assert!(backend.allocate_or_import(&compressed).is_err());
+        // Use a genuine UBWC4 extent: rejection must precede the legacy initializer,
+        // not just fail because a buffer descriptor lacks valid texture geometry.
+        let ubwc4 = metal_plan::compute_ubwc4_layout(64, 32, PixelFormat::Bgra8Unorm as u16, 1, 1, 1).unwrap();
+        for layout in [ImageLayout::Ubwc4, ImageLayout::Ubwc6] {
+            let mut compressed = ResourceAllocRequest {
+                kind: ResourceKind::ExternalIoSurface as u16,
+                layout: layout as u16,
+                pixel_format: PixelFormat::Bgra8Unorm as u16,
+                width: 64,
+                height: 32,
+                size_bytes: ubwc4.total_bo_bytes,
+                stride_bytes: ubwc4.pixel_pitch,
+                ..req
+            };
+            let expected = if layout == ImageLayout::Ubwc4 {
+                "A829 cannot allocate or import an A740 UBWC 4.0 surface"
+            } else {
+                "UBWC 6.0 allocation/import requires a Gen8 metadata initialization path"
+            };
+            assert!(matches!(backend.prepare_owned_alloc(&compressed), Err(XnuAdrenoError::InvalidArgument(msg)) if msg == expected));
+            assert!(matches!(backend.allocate_or_import(&compressed), Err(XnuAdrenoError::InvalidArgument(msg)) if msg == expected));
+            compressed.external_handle = Some(4096);
+            assert!(matches!(backend.prepare_host_import(&compressed), Err(XnuAdrenoError::InvalidArgument(msg)) if msg == expected));
+            assert!(matches!(backend.allocate_or_import(&compressed), Err(XnuAdrenoError::InvalidArgument(msg)) if msg == expected));
+        }
     }
 }
