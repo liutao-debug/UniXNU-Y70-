@@ -16108,6 +16108,32 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
     std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
 }
 
+void test_a829_compute_pipeline_registers() {
+    for (const bool a829 : {false, true}) {
+        nm::pm4::IbLimits limits{};
+        limits.chip_id = a829 ? NM_ADRENO829_CHIP_ID : NM_ADRENO740_CHIP_ID;
+        nm::pm4::IbWriter writer(limits);
+        nm::pm4::PersistentComputeState cs{};
+        cs.shader_va = 0x0100123400ull;
+        cs.instrlen = 2;
+        assert(writer.ensure_budget(60, 0, 0, NM_IB_SEG_CONTAINS_COMPUTE) == NM_EMIT_OK);
+        assert(writer.emit_compute_pipeline_state(cs) == NM_EMIT_OK);
+        nm::pm4::SegmentedBatch batch{};
+        assert(writer.finish(batch) == NM_EMIT_OK);
+        auto check = [&](uint32_t reg, uint32_t expected) {
+            uint32_t actual = 0;
+            assert(::last_reg_value(batch.words, reg, &actual));
+            assert(actual == expected);
+        };
+        check(0xab1f, a829 ? 0x20u : (A7XX_SP_UPDATE_CNTL_CS_STATE | A7XX_SP_UPDATE_CNTL_CS_UAV));
+        check(0xa9be, 0u);
+        check(0xa9c6, 0u);
+        check(REG_A6XX_SP_CS_BASE, 0x00123400u);
+        check(REG_A6XX_SP_CS_BASE + 1, 1u);
+        check(REG_A6XX_SP_CS_INSTR_SIZE, 2u);
+    }
+}
+
 void test_a829_a8xx_descriptors() {
     // Same odd-size, two-layer fixture as the Rust A829 layout test.
     {
@@ -16261,6 +16287,7 @@ int main(int argc, char **argv) {
     test_179_shared_size_and_cs_config_bounds();
     test_phase3_layer1_sysmem_3d_and_negatives(rd_3d);
     test_layer15_a740_bindless_descriptors();
+    test_a829_compute_pipeline_registers();
     test_a829_a8xx_descriptors();
     test_phase3_layer2_gmem_binning_and_resolve(rd_gmem);
     test_214_audit_regressions();

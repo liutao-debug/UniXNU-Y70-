@@ -2730,7 +2730,7 @@ NmEmitStatus IbWriter::emit_a750_vpc_attr_buf(bool gmem, bool already_both_threa
 }
 
 NmEmitStatus IbWriter::emit_compute_pipeline_state(const PersistentComputeState &state) {
-    // Complete A740 compute pipeline state via Mesa A7XX/A6XX generated pack builders,
+    // Compute pipeline state via the pinned Mesa register builders. The A740 path was
     // cross-checked against golden silicon capture 07_api_boundary__pid2909__sub11.txt.
     // Enforce exact hardware bitfield limits so Mesa pack helpers never overflow/assert (#179.5).
     if (state.shared_size_blocks > 31u || state.ntex > 255u || state.nsamp > 31u ||
@@ -2764,11 +2764,10 @@ NmEmitStatus IbWriter::emit_compute_pipeline_state(const PersistentComputeState 
         .constant_demotion_enable = true,
         .isammode = ISAMMODE_GL,
     );
-    const auto sp_update = SP_UPDATE_CNTL(
-        A7XX,
-        .cs_state = true,
-        .cs_uav = true,
-    );
+    const bool a829 = chip_id() == NM_ADRENO829_CHIP_ID;
+    // Gen8 removed CS_UAV from SP_UPDATE_CNTL; its bit is reserved there.
+    const auto sp_update = a829 ? SP_UPDATE_CNTL(A8XX, .cs_state = true)
+                                : SP_UPDATE_CNTL(A7XX, .cs_state = true, .cs_uav = true);
     const auto cs_const_cfg = SP_CS_CONST_CONFIG(
         A7XX,
         .constlen = state.constlen_vec4s,
@@ -2854,12 +2853,10 @@ NmEmitStatus IbWriter::emit_compute_pipeline_state(const PersistentComputeState 
     );
     // Mesa tu_shader.cc:2225,2238 & golden 07_api_boundary__pid2909__sub5.txt:2997 (A-P0.4):
     // always emit SP_PS_WAVE_CNTL = THREAD64 and SP_CS_HYSTERESIS(A7XX, 0) alongside compute pipeline state.
-    const auto cs_hysteresis = SP_CS_HYSTERESIS(A7XX, .dword = 0);
-    const auto ps_wave_cs = SP_PS_WAVE_CNTL(
-        A7XX,
-        .threadsize = THREAD64,
-        .varyings = false,
-    );
+    const auto cs_hysteresis = a829 ? SP_CS_HYSTERESIS(A8XX, .dword = 0)
+                                    : SP_CS_HYSTERESIS(A7XX, .dword = 0);
+    const auto ps_wave_cs = a829 ? SP_PS_WAVE_CNTL(A8XX, .varyings = false)
+                                 : SP_PS_WAVE_CNTL(A7XX, .threadsize = THREAD64, .varyings = false);
 
     const std::pair<uint32_t, uint32_t> bunch[20] = {
         {sp_mode.reg, static_cast<uint32_t>(sp_mode.value)},
